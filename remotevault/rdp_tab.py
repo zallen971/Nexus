@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPu
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from .rdp import DEFAULT_RDP_OPTIONS
+from .theme import C, line_icon
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -82,14 +83,15 @@ class RDPTab(QWidget):
 
         bar = QWidget()
         bar.setObjectName("rdpbar")
-        bar.setStyleSheet("#rdpbar { background: #2d2d30; border-bottom: 1px solid #3f3f46; }")
+        bar.setAttribute(Qt.WA_StyledBackground, True)
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(8, 3, 8, 3)
+        bl.setContentsMargins(10, 5, 8, 5)
+        bl.setSpacing(6)
         self.status = QLabel()
         bl.addWidget(self.status, 1)
-        self.btn_full = QPushButton("Full screen")
+        self.btn_full = QPushButton(line_icon("fullscreen", C["text"], 14), " Full screen")
         self.btn_full.clicked.connect(self.go_fullscreen)
-        self.btn_conn = QPushButton("Disconnect")
+        self.btn_conn = QPushButton(line_icon("power", C["text"], 14), " Disconnect")
         self.btn_conn.clicked.connect(self._toggle_connection)
         for b in (self.btn_full, self.btn_conn):
             b.setFocusPolicy(Qt.NoFocus)
@@ -104,7 +106,7 @@ class RDPTab(QWidget):
         self.message = QLabel()
         self.message.setAlignment(Qt.AlignCenter)
         self.message.setWordWrap(True)
-        self.message.setStyleSheet("color: #bbbbbb; font-size: 14px;")
+        self.message.setObjectName("rdpMessage")
         self.hl.addWidget(self.message)
         lay.addWidget(self.holder, 1)
         self._set_state("idle", "")
@@ -117,7 +119,9 @@ class RDPTab(QWidget):
     def _set_state(self, state: str, text: str):
         self._state = state
         self.status.setText(text)
-        self.btn_conn.setText("Disconnect" if state in ("connecting", "connected") else "Reconnect")
+        live = state in ("connecting", "connected")
+        self.btn_conn.setText(" Disconnect" if live else " Reconnect")
+        self.btn_conn.setIcon(line_icon("power" if live else "refresh", C["text"], 14))
         self.btn_full.setEnabled(state == "connected")
         if self.main is not None:
             self.main.set_tab_state(self, connected=(state == "connected"))

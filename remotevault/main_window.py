@@ -5,12 +5,15 @@ import copy
 import re
 import time
 
+import os
+
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-                               QSplitter, QStackedWidget, QTabWidget, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QHeaderView,
+                               QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar,
+                               QTabWidget, QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from . import rdp
 from .dialogs import (AskCredentialsDialog, ChangePasswordDialog, CredentialsDialog, HostDialog,
@@ -18,27 +21,10 @@ from .dialogs import (AskCredentialsDialog, ChangePasswordDialog, CredentialsDia
 from .rdp_tab import RDPTab, ax_available
 from .ssh_session import SSHSession
 from .terminal_widget import TerminalWidget
+from .theme import C, app_icon, app_logo, line_icon, protocol_icon, set_variant
 from .vault import Vault, new_id
 
 APP_NAME = "RemoteVault"
-
-
-def badge_icon(letter: str, color: str) -> QIcon:
-    pm = QPixmap(32, 32)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor(color))
-    p.setPen(Qt.NoPen)
-    p.drawRoundedRect(2, 2, 28, 28, 7, 7)
-    p.setPen(QColor("white"))
-    f = QFont()
-    f.setBold(True)
-    f.setPixelSize(17)
-    p.setFont(f)
-    p.drawText(pm.rect(), Qt.AlignCenter, letter)
-    p.end()
-    return QIcon(pm)
 
 
 # ----------------------------------------------------------------------- tab
@@ -162,35 +148,75 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.vault = vault
         self.setWindowTitle(APP_NAME)
-        self.resize(1300, 800)
-        self.icon_ssh = badge_icon("S", "#13a10e")
-        self.icon_rdp = badge_icon("R", "#0078d4")
-        self.setWindowIcon(badge_icon("RV", "#5c2d91"))
+        self.resize(1320, 820)
+        self.setWindowIcon(app_icon())
+        self.icon_ssh = protocol_icon("ssh")
+        self.icon_rdp = protocol_icon("rdp")
 
         # left: hosts
         left = QWidget()
+        left.setObjectName("sidebar")
+        left.setAttribute(Qt.WA_StyledBackground, True)
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(6, 6, 6, 6)
+        ll.setContentsMargins(10, 12, 10, 10)
+        ll.setSpacing(8)
+        head = QHBoxLayout()
+        title = QLabel("HOSTS")
+        title.setObjectName("sidebarTitle")
+        self.count_badge = QLabel("0")
+        self.count_badge.setObjectName("countBadge")
+        head.addWidget(title, 0, Qt.AlignVCenter)
+        head.addWidget(self.count_badge, 0, Qt.AlignVCenter)
+        head.addStretch()
+        add_btn = QPushButton()
+        add_btn.setIcon(line_icon("plus", C["muted"], 16))
+        add_btn.setToolTip("New host (Ctrl+Shift+N)")
+        add_btn.setFixedSize(28, 26)
+        set_variant(add_btn, "ghost")
+        add_btn.clicked.connect(self.new_host)
+        head.addWidget(add_btn)
+        ll.addLayout(head)
+
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search hosts...  (Ctrl+Shift+F)")
+        self.search.setObjectName("searchBox")
+        self.search.setPlaceholderText("Search hosts   Ctrl+Shift+F")
         self.search.setClearButtonEnabled(True)
+        self.search.addAction(line_icon("search", C["dim"], 16), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(self.refresh_tree)
         self.search.returnPressed.connect(self._connect_first_match)
         ll.addWidget(self.search)
+
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Name", "Address"])
-        self.tree.setIconSize(QSize(18, 18))
-        self.tree.setColumnWidth(0, 190)
+        self.tree.setHeaderHidden(True)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.setIconSize(QSize(20, 20))
+        self.tree.setIndentation(14)
+        self.tree.setRootIsDecorated(True)
         self.tree.itemActivated.connect(self._item_activated)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
-        ll.addWidget(self.tree)
+        self.empty = QLabel()
+        self.empty.setObjectName("emptyState")
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.tree_stack = QStackedWidget()
+        self.tree_stack.addWidget(self.tree)
+        self.tree_stack.addWidget(self.empty)
+        ll.addWidget(self.tree_stack, 1)
+
         row = QHBoxLayout()
-        for text, slot in (("New", self.new_host), ("Edit", self.edit_selected),
-                           ("Delete", self.delete_selected), ("Connect", self.connect_selected)):
+        row.setSpacing(6)
+        for text, slot, variant in (("Edit", self.edit_selected, None),
+                                    ("Delete", self.delete_selected, "danger"),
+                                    ("Connect", self.connect_selected, "primary")):
             b = QPushButton(text)
             b.clicked.connect(slot)
-            row.addWidget(b)
+            if variant:
+                set_variant(b, variant)
+            row.addWidget(b, 2 if variant == "primary" else 1)
         ll.addLayout(row)
 
         # right: tabs or welcome
@@ -198,26 +224,25 @@ class MainWindow(QMainWindow):
         self.tabs.setTabsClosable(True)
         self.tabs.setMovable(True)
         self.tabs.setDocumentMode(True)
+        self.tabs.setIconSize(QSize(16, 16))
+        self.tabs.tabBar().setDrawBase(False)
         self.tabs.tabCloseRequested.connect(self.close_tab)
         self.tabs.currentChanged.connect(self._tab_changed)
-        welcome = QLabel("<h2>RemoteVault</h2>"
-                         "<p>Double-click a host to connect.<br>"
-                         "SSH and RDP sessions open in tabs here.</p>"
-                         "<p style='color:#888'>Ctrl+Shift+N new host &nbsp;·&nbsp; Ctrl+Shift+T quick SSH "
-                         "&nbsp;·&nbsp; Ctrl+Shift+L lock</p>")
-        welcome.setAlignment(Qt.AlignCenter)
         self.stack = QStackedWidget()
-        self.stack.addWidget(welcome)
+        self.stack.addWidget(self._build_welcome())
         self.stack.addWidget(self.tabs)
 
         split = QSplitter()
+        split.setHandleWidth(1)
         split.addWidget(left)
         split.addWidget(self.stack)
         split.setStretchFactor(1, 1)
-        split.setSizes([320, 980])
+        split.setCollapsible(0, False)
+        split.setSizes([300, 1020])
         self.setCentralWidget(split)
+        self._build_toolbar()
         self._build_menus()
-        self.statusBar().showMessage("Vault unlocked")
+        self._build_statusbar()
 
         # auto-lock
         self.activity = ActivityFilter()
@@ -228,6 +253,102 @@ class MainWindow(QMainWindow):
         self._locking = False
 
         self.refresh_tree()
+
+    # ------------------------------------------------------------ chrome
+    def _build_toolbar(self):
+        tb = QToolBar("Main")
+        tb.setObjectName("mainToolbar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setIconSize(QSize(17, 17))
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb.toggleViewAction().setVisible(False)
+        self.addToolBar(Qt.TopToolBarArea, tb)
+
+        def add(icon, text, slot, tip):
+            a = tb.addAction(line_icon(icon, C["text"]), text)
+            a.setToolTip(tip)
+            a.triggered.connect(slot)
+            return a
+
+        add("plus", "New host", self.new_host, "Add a saved host (Ctrl+Shift+N)")
+        add("terminal", "Quick SSH", self.quick_connect, "Connect to user@host without saving (Ctrl+Shift+T)")
+        add("key", "Credentials", self.open_credentials, "Manage saved credentials (Ctrl+Shift+K)")
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        add("gear", "Settings", self.open_settings, "Auto-lock, terminal font, scrollback")
+        add("lock", "Lock", self.lock, "Lock the vault now (Ctrl+Shift+L)")
+
+    def _build_welcome(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("welcome")
+        page.setAttribute(Qt.WA_StyledBackground, True)
+        outer = QVBoxLayout(page)
+        outer.addStretch(3)
+        col = QVBoxLayout()
+        col.setSpacing(8)
+        logo = QLabel()
+        logo.setPixmap(app_logo(64))
+        logo.setAlignment(Qt.AlignCenter)
+        col.addWidget(logo)
+        col.addSpacing(6)
+        title = QLabel("RemoteVault")
+        title.setObjectName("welcomeTitle")
+        title.setAlignment(Qt.AlignCenter)
+        col.addWidget(title)
+        sub = QLabel("Double-click a host to connect. SSH and RDP sessions open in tabs here.")
+        sub.setObjectName("welcomeSub")
+        sub.setAlignment(Qt.AlignCenter)
+        col.addWidget(sub)
+        col.addSpacing(18)
+
+        cards = QGridLayout()
+        cards.setHorizontalSpacing(12)
+        for i, (icon, color, head, desc, slot) in enumerate((
+                ("plus", C["accent"], "New host", "Save an SSH or RDP server", self.new_host),
+                ("terminal", C["ssh"], "Quick SSH", "Connect to user@host once", self.quick_connect),
+                ("key", C["warn"], "Credentials", "Passwords and SSH keys", self.open_credentials))):
+            b = QPushButton(f"{head}\n{desc}")
+            set_variant(b, "card")
+            b.setIcon(line_icon(icon, color, 22))
+            b.setIconSize(QSize(22, 22))
+            b.setMinimumSize(200, 64)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(slot)
+            cards.addWidget(b, 0, i)
+        wrap = QHBoxLayout()
+        wrap.addStretch()
+        wrap.addLayout(cards)
+        wrap.addStretch()
+        col.addLayout(wrap)
+        col.addSpacing(18)
+        keys = QLabel("Ctrl+Shift+N  new host   ·   Ctrl+Shift+T  quick SSH   ·   "
+                      "Ctrl+Shift+F  search   ·   Ctrl+Shift+L  lock")
+        keys.setObjectName("hint")
+        keys.setAlignment(Qt.AlignCenter)
+        col.addWidget(keys)
+        outer.addLayout(col)
+        outer.addStretch(4)
+        return page
+
+    def _build_statusbar(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.lock_status = QLabel()
+        self.vault_status = QLabel()
+        sb.addPermanentWidget(self.vault_status)
+        sb.addPermanentWidget(self.lock_status)
+        self._update_status()
+
+    def _update_status(self):
+        if not self.vault.is_unlocked:
+            return
+        mins = int(self.vault.settings.get("auto_lock_minutes", 0) or 0)
+        self.lock_status.setText(f"Auto-lock: {mins} min" if mins else "Auto-lock: off")
+        self.vault_status.setText(f"Vault: {os.path.basename(self.vault.path)}")
+        self.vault_status.setToolTip(self.vault.path)
+        self.statusBar().showMessage("Vault unlocked", 4000)
 
     # ----------------------------------------------------------------- menus
     def _build_menus(self):
@@ -244,7 +365,7 @@ class MainWindow(QMainWindow):
         act(m, "Quick SSH connect...", self.quick_connect, "Ctrl+Shift+T")
         act(m, "Credentials...", self.open_credentials, "Ctrl+Shift+K")
         m.addSeparator()
-        act(m, "Settings...", self.open_settings)
+        act(m, "Settings...", self.open_settings, "Ctrl+,")
         act(m, "Change master password...", lambda: ChangePasswordDialog(self.vault, self).exec())
         act(m, "Lock", self.lock, "Ctrl+Shift+L")
         m.addSeparator()
@@ -281,8 +402,11 @@ class MainWindow(QMainWindow):
         if not self.vault.is_unlocked:
             self.tree.clear()
             return
+        total = len(self.vault.hosts)
+        self.count_badge.setText(str(total))
         q = self.search.text().strip().lower()
-        expanded = {self.tree.topLevelItem(i).text(0) for i in range(self.tree.topLevelItemCount())
+        expanded = {self.tree.topLevelItem(i).data(0, Qt.UserRole + 1)
+                    for i in range(self.tree.topLevelItemCount())
                     if self.tree.topLevelItem(i).isExpanded()}
         first_fill = self.tree.topLevelItemCount() == 0
         self.tree.clear()
@@ -297,11 +421,14 @@ class MainWindow(QMainWindow):
             parent = self.tree
             if g:
                 if g not in groups:
-                    gi = QTreeWidgetItem([g])
+                    gi = QTreeWidgetItem([g.upper()])
                     f = gi.font(0)
                     f.setBold(True)
+                    f.setPointSizeF(f.pointSizeF() * 0.85)
                     gi.setFont(0, f)
+                    gi.setForeground(0, QColor(C["muted"]))
                     gi.setFlags(Qt.ItemIsEnabled)
+                    gi.setData(0, Qt.UserRole + 1, g)
                     self.tree.addTopLevelItem(gi)
                     gi.setExpanded(bool(q) or first_fill or g in expanded)
                     groups[g] = gi
@@ -309,6 +436,7 @@ class MainWindow(QMainWindow):
             default_port = 22 if h["protocol"] == "ssh" else 3389
             addr = h["host"] + ("" if int(h["port"]) == default_port else f":{h['port']}")
             it = QTreeWidgetItem([h["name"], addr])
+            it.setForeground(1, QColor(C["dim"]))
             it.setIcon(0, self.icon_ssh if h["protocol"] == "ssh" else self.icon_rdp)
             it.setData(0, Qt.UserRole, h["id"])
             it.setToolTip(0, f"{h['protocol'].upper()}  {addr}\n{h.get('notes', '')}".strip())
@@ -316,6 +444,14 @@ class MainWindow(QMainWindow):
                 self.tree.addTopLevelItem(it)
             else:
                 parent.addChild(it)
+        if total == 0:
+            self.empty.setText("No hosts yet.\n\nClick  +  or press Ctrl+Shift+N\nto add your first server.")
+            self.tree_stack.setCurrentIndex(1)
+        elif self.tree.topLevelItemCount() == 0:
+            self.empty.setText(f"No hosts match \u201c{self.search.text().strip()}\u201d.")
+            self.tree_stack.setCurrentIndex(1)
+        else:
+            self.tree_stack.setCurrentIndex(0)
 
     def _selected_host(self) -> dict | None:
         it = self.tree.currentItem()
@@ -393,7 +529,8 @@ class MainWindow(QMainWindow):
         CredentialsDialog(self.vault, self).exec()
 
     def open_settings(self):
-        SettingsDialog(self.vault, self).exec()
+        if SettingsDialog(self.vault, self).exec() == QDialog.Accepted:
+            self._update_status()
 
     # ------------------------------------------------------------ connecting
     def _resolve_creds(self, h: dict) -> dict | None:
@@ -449,15 +586,13 @@ class MainWindow(QMainWindow):
 
     def _open_rdp_tab(self, h, creds):
         tab = RDPTab(self, copy.deepcopy(h), creds)
-        idx = self.tabs.addTab(tab, self.icon_rdp, h["name"])
-        self.tabs.setCurrentIndex(idx)
+        self._add_tab(tab, self.icon_rdp, h["name"])
         self.stack.setCurrentIndex(1)
         QTimer.singleShot(0, tab.connect_session)  # after layout so the desktop size is right
 
     def _open_ssh(self, h, creds):
         tab = SSHTab(self, copy.deepcopy(h), creds)
-        idx = self.tabs.addTab(tab, self.icon_ssh, h["name"])
-        self.tabs.setCurrentIndex(idx)
+        self._add_tab(tab, self.icon_ssh, h["name"])
         self.stack.setCurrentIndex(1)
         tab.term.setFocus()
         QTimer.singleShot(0, tab.connect_session)  # after layout so the PTY size is right
@@ -475,12 +610,26 @@ class MainWindow(QMainWindow):
              "protocol": "ssh", "username": user, "credential_id": None}
         self.connect_host(h)
 
+    def _add_tab(self, tab: QWidget, icon, title: str) -> int:
+        idx = self.tabs.addTab(tab, icon, title)
+        close = QToolButton()
+        close.setObjectName("tabClose")
+        close.setIcon(line_icon("close", C["muted"], 12))
+        close.setIconSize(QSize(12, 12))
+        close.setToolTip("Close tab (Ctrl+Shift+W)")
+        close.setCursor(Qt.PointingHandCursor)
+        close.clicked.connect(lambda: self.close_tab(self.tabs.indexOf(tab)))
+        self.tabs.tabBar().setTabButton(idx, QTabBar.RightSide, close)
+        self.tabs.setCurrentIndex(idx)
+        return idx
+
     def set_tab_state(self, tab, connected: bool):
         i = self.tabs.indexOf(tab)
         if i < 0:
             return
-        letter, icon = ("R", self.icon_rdp) if isinstance(tab, RDPTab) else ("S", self.icon_ssh)
-        self.tabs.setTabIcon(i, icon if connected else badge_icon(letter, "#767676"))
+        proto = "rdp" if isinstance(tab, RDPTab) else "ssh"
+        self.tabs.setTabIcon(i, protocol_icon(proto, "connected" if connected else "offline"))
+        self.tabs.setTabToolTip(i, f"{tab.host['name']} - {'connected' if connected else 'not connected'}")
 
     def _tab_changed(self, idx):
         if idx < 0:
@@ -539,7 +688,6 @@ class MainWindow(QMainWindow):
         self.tree.clear()
         self.hide()
         dlg = UnlockDialog(self.vault)
-        dlg.setWindowIcon(self.windowIcon())
         ok = dlg.exec() == QDialog.Accepted
         self._locking = False
         if not ok:
@@ -548,6 +696,7 @@ class MainWindow(QMainWindow):
             return
         self.activity.last = time.monotonic()
         self.refresh_tree()
+        self._update_status()
         self.show()
         self.raise_()
         self.activateWindow()
