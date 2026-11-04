@@ -1,0 +1,555 @@
+"""Dialogs: unlock/create vault, host editor, credential manager, settings."""
+from __future__ import annotations
+
+import copy
+import secrets
+import string
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFontComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QVBoxLayout,
+                               QWidget)
+
+from .rdp import DEFAULT_RDP_OPTIONS
+from .vault import MIN_PASSWORD_LEN, Vault, VaultError, WrongPassword
+
+
+def password_field(placeholder: str = "") -> tuple[QWidget, QLineEdit]:
+    """A password line edit with a Show toggle."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    edit = QLineEdit()
+    edit.setEchoMode(QLineEdit.Password)
+    edit.setPlaceholderText(placeholder)
+    show = QPushButton("Show")
+    show.setCheckable(True)
+    show.setFixedWidth(60)
+    show.toggled.connect(lambda on: (edit.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password),
+                                     show.setText("Hide" if on else "Show")))
+    lay.addWidget(edit)
+    lay.addWidget(show)
+    return w, edit
+
+
+# ----------------------------------------------------------------- unlock
+class UnlockDialog(QDialog):
+    """Creates the vault on first run, otherwise unlocks it."""
+
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent)
+        self.vault = vault
+        self.creating = not vault.exists()
+        self.setWindowTitle("RemoteVault - " + ("Create vault" if self.creating else "Unlock"))
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+
+        title = QLabel("Create your vault" if self.creating else "Unlock your vault")
+        f = title.font()
+        f.setPointSize(f.pointSize() + 4)
+        f.setBold(True)
+        title.setFont(f)
+        lay.addWidget(title)
+        if self.creating:
+            info = QLabel("Choose a master password. It encrypts all saved hosts and credentials.\n"
+                          "There is no way to recover it if you forget it.")
+            info.setWordWrap(True)
+            lay.addWidget(info)
+
+        form = QFormLayout()
+        pw_w, self.pw = password_field()
+        form.addRow("Master password:", pw_w)
+        if self.creating:
+            c_w, self.confirm = password_field()
+            form.addRow("Confirm:", c_w)
+        lay.addLayout(form)
+        path = QLabel(f"<small>{vault.path}</small>")
+        path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(path)
+        self.error = QLabel()
+        self.error.setStyleSheet("color: #e74856;")
+        self.error.setWordWrap(True)
+        lay.addWidget(self.error)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Create" if self.creating else "Unlock")
+        bb.accepted.connect(self._submit)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.pw.setFocus()
+
+    def _submit(self):
+        pw = self.pw.text()
+        self.error.setText("")
+        if self.creating:
+            if len(pw) < MIN_PASSWORD_LEN:
+                self.error.setText(f"Use at least {MIN_PASSWORD_LEN} characters (longer is better).")
+                return
+            if pw != self.confirm.text():
+                self.error.setText("Passwords do not match.")
+                return
+        self.setEnabled(False)
+        self.error.setText("Working...")
+        self.repaint()
+        try:
+            if self.creating:
+                self.vault.create(pw)
+            else:
+                self.vault.unlock(pw)
+        except WrongPassword as e:
+            self.setEnabled(True)
+            self.error.setText(str(e))
+            self.pw.selectAll()
+            self.pw.setFocus()
+            return
+        except VaultError as e:
+            self.setEnabled(True)
+            self.error.setText(str(e))
+            return
+        self.pw.clear()
+        self.accept()
+
+
+class ChangePasswordDialog(QDialog):
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent)
+        self.vault = vault
+        self.setWindowTitle("Change master password")
+        self.setMinimumWidth(400)
+        form = QFormLayout(self)
+        w1, self.old = password_field()
+        w2, self.new = password_field()
+        w3, self.confirm = password_field()
+        form.addRow("Current password:", w1)
+        form.addRow("New password:", w2)
+        form.addRow("Confirm new:", w3)
+        self.error = QLabel()
+        self.error.setStyleSheet("color: #e74856;")
+        form.addRow(self.error)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._submit)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+
+    def _submit(self):
+        if self.new.text() != self.confirm.text():
+            self.error.setText("New passwords do not match.")
+            return
+        try:
+            self.vault.change_password(self.old.text(), self.new.text())
+        except VaultError as e:
+            self.error.setText(str(e))
+            return
+        QMessageBox.information(self, "Done", "Master password changed.")
+        self.accept()
+
+
+# ---------------------------------------------------------------- credentials
+def generate_password(length: int = 24) -> str:
+    alphabet = string.ascii_letters + string.digits + "!@#$%^&*-_=+?"
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(length))
+        if (any(c.islower() for c in pw) and any(c.isupper() for c in pw)
+                and any(c.isdigit() for c in pw) and any(not c.isalnum() for c in pw)):
+            return pw
+
+
+class CredentialEditor(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        form = QFormLayout(self)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("e.g. Domain admin, Linux root key")
+        self.username = QLineEdit()
+        self.domain = QLineEdit()
+        self.domain.setPlaceholderText("Optional (RDP), e.g. BJAUTO")
+        pw_w, self.password = password_field()
+        gen = QPushButton("Generate")
+        gen.clicked.connect(lambda: self.password.setText(generate_password()))
+        pw_row = QHBoxLayout()
+        pw_row.addWidget(pw_w)
+        pw_row.addWidget(gen)
+        self.private_key = QPlainTextEdit()
+        self.private_key.setPlaceholderText("Optional SSH private key (OpenSSH or PEM format)\n"
+                                            "-----BEGIN OPENSSH PRIVATE KEY-----\n...")
+        self.private_key.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.private_key.setMinimumHeight(110)
+        load = QPushButton("Load key file...")
+        load.clicked.connect(self._load_key)
+        kp_w, self.key_passphrase = password_field("Only if the key is encrypted")
+        self.notes = QLineEdit()
+
+        form.addRow("Name:", self.name)
+        form.addRow("Username:", self.username)
+        form.addRow("Domain:", self.domain)
+        form.addRow("Password:", pw_row)
+        form.addRow("Private key:", self.private_key)
+        form.addRow("", load)
+        form.addRow("Key passphrase:", kp_w)
+        form.addRow("Notes:", self.notes)
+
+    def _load_key(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Select private key", "", "All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Error", f"Could not read file: {e}")
+            return
+        if "PuTTY-User-Key-File" in text:
+            QMessageBox.warning(self, "PuTTY key", "This is a PuTTY .ppk key. Open it in PuTTYgen and use "
+                                "Conversions > Export OpenSSH key, then load that file.")
+            return
+        self.private_key.setPlainText(text)
+
+    def load(self, c: dict | None):
+        c = c or {}
+        self.name.setText(c.get("name", ""))
+        self.username.setText(c.get("username", ""))
+        self.domain.setText(c.get("domain", ""))
+        self.password.setText(c.get("password", ""))
+        self.private_key.setPlainText(c.get("private_key", ""))
+        self.key_passphrase.setText(c.get("key_passphrase", ""))
+        self.notes.setText(c.get("notes", ""))
+
+    def dump(self, base: dict | None) -> dict:
+        c = copy.deepcopy(base) if base else {}
+        c.update(name=self.name.text().strip() or self.username.text().strip() or "Unnamed",
+                 username=self.username.text().strip(), domain=self.domain.text().strip(),
+                 password=self.password.text(), private_key=self.private_key.toPlainText().strip(),
+                 key_passphrase=self.key_passphrase.text(), notes=self.notes.text())
+        return c
+
+
+class CredentialsDialog(QDialog):
+    """Manage all saved credentials."""
+
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent)
+        self.vault = vault
+        self.current_id = None
+        self.setWindowTitle("Credentials")
+        self.resize(820, 520)
+        lay = QVBoxLayout(self)
+        split = QSplitter()
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        self.list = QListWidget()
+        self.list.currentItemChanged.connect(self._select)
+        ll.addWidget(self.list)
+        row = QHBoxLayout()
+        b_new = QPushButton("New")
+        b_new.clicked.connect(self._new)
+        b_del = QPushButton("Delete")
+        b_del.clicked.connect(self._delete)
+        row.addWidget(b_new)
+        row.addWidget(b_del)
+        ll.addLayout(row)
+        split.addWidget(left)
+
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        self.editor = CredentialEditor()
+        rl.addWidget(self.editor)
+        b_save = QPushButton("Save credential")
+        b_save.setDefault(True)
+        b_save.clicked.connect(self._save)
+        rl.addWidget(b_save, alignment=Qt.AlignRight)
+        split.addWidget(right)
+        split.setSizes([240, 580])
+        lay.addWidget(split)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.accept)
+        lay.addWidget(bb)
+        self._refresh()
+        if self.list.count():
+            self.list.setCurrentRow(0)
+        else:
+            self._new()
+
+    def _refresh(self, select_id=None):
+        self.list.blockSignals(True)
+        self.list.clear()
+        for c in sorted(self.vault.credentials, key=lambda c: c["name"].lower()):
+            label = c["name"] + (f"  ({c['username']})" if c.get("username") else "")
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, c["id"])
+            self.list.addItem(it)
+            if c["id"] == select_id:
+                self.list.setCurrentItem(it)
+        self.list.blockSignals(False)
+
+    def _select(self, item, _prev=None):
+        if item is None:
+            return
+        self.current_id = item.data(Qt.UserRole)
+        self.editor.load(self.vault.get_credential(self.current_id))
+
+    def _new(self):
+        self.current_id = None
+        self.list.clearSelection()
+        self.editor.load(None)
+        self.editor.name.setFocus()
+
+    def _save(self):
+        base = self.vault.get_credential(self.current_id)
+        c = self.vault.upsert_credential(self.editor.dump(base))
+        self.current_id = c["id"]
+        self._refresh(select_id=c["id"])
+
+    def _delete(self):
+        if not self.current_id:
+            return
+        c = self.vault.get_credential(self.current_id)
+        used = self.vault.hosts_using_credential(self.current_id)
+        msg = f"Delete credential '{c['name']}'?"
+        if used:
+            msg += f"\n\nIt is used by {len(used)} host(s); they will be set to ask for credentials."
+        if QMessageBox.question(self, "Delete", msg) == QMessageBox.Yes:
+            self.vault.delete_credential(self.current_id)
+            self._refresh()
+            self._new()
+
+
+# ---------------------------------------------------------------------- hosts
+class HostDialog(QDialog):
+    def __init__(self, vault: Vault, host: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.vault = vault
+        self.host = copy.deepcopy(host) if host else {"protocol": "ssh", "port": 22,
+                                                      "rdp": dict(DEFAULT_RDP_OPTIONS)}
+        self.setWindowTitle("Edit host" if host else "New host")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self.name = QLineEdit(self.host.get("name", ""))
+        self.group = QComboBox()
+        self.group.setEditable(True)
+        groups = sorted({h.get("group", "") for h in vault.hosts if h.get("group")})
+        self.group.addItems([""] + groups)
+        self.group.setCurrentText(self.host.get("group", ""))
+        self.protocol = QComboBox()
+        self.protocol.addItem("SSH", "ssh")
+        self.protocol.addItem("RDP", "rdp")
+        self.protocol.setCurrentIndex(0 if self.host.get("protocol", "ssh") == "ssh" else 1)
+        self.address = QLineEdit(self.host.get("host", ""))
+        self.address.setPlaceholderText("hostname or IP")
+        self.port = QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(int(self.host.get("port", 22)))
+        addr_row = QHBoxLayout()
+        addr_row.addWidget(self.address, 1)
+        addr_row.addWidget(QLabel("Port:"))
+        addr_row.addWidget(self.port)
+
+        self.cred = QComboBox()
+        self._fill_creds(self.host.get("credential_id"))
+        new_cred = QPushButton("New...")
+        new_cred.clicked.connect(self._new_cred)
+        cred_row = QHBoxLayout()
+        cred_row.addWidget(self.cred, 1)
+        cred_row.addWidget(new_cred)
+        self.username = QLineEdit(self.host.get("username", ""))
+        self.username.setPlaceholderText("Optional - overrides the credential's username")
+
+        form.addRow("Name:", self.name)
+        form.addRow("Group:", self.group)
+        form.addRow("Protocol:", self.protocol)
+        form.addRow("Host:", addr_row)
+        form.addRow("Credential:", cred_row)
+        form.addRow("Username:", self.username)
+        lay.addLayout(form)
+
+        # RDP options
+        self.rdp_box = QGroupBox("RDP options")
+        rf = QFormLayout(self.rdp_box)
+        r = dict(DEFAULT_RDP_OPTIONS, **self.host.get("rdp", {}))
+        self.open_in = QComboBox()
+        self.open_in.addItem("Tab in RemoteVault", "tab")
+        self.open_in.addItem("Separate Remote Desktop window", "window")
+        self.open_in.setCurrentIndex(0 if r.get("open_in", "tab") == "tab" else 1)
+        self.screen_mode = QComboBox()
+        self.screen_mode.addItem("Windowed", "windowed")
+        self.screen_mode.addItem("Full screen", "fullscreen")
+        self.screen_mode.setCurrentIndex(0 if r["screen_mode"] == "windowed" else 1)
+        self.w = QSpinBox()
+        self.w.setRange(640, 7680)
+        self.w.setValue(int(r["width"]))
+        self.h = QSpinBox()
+        self.h.setRange(480, 4320)
+        self.h.setValue(int(r["height"]))
+        size_row = QHBoxLayout()
+        size_row.addWidget(self.w)
+        size_row.addWidget(QLabel("x"))
+        size_row.addWidget(self.h)
+        size_row.addStretch()
+        self.multimon = QCheckBox("Use all monitors")
+        self.multimon.setChecked(r["multimon"])
+        self.clip = QCheckBox("Share clipboard")
+        self.clip.setChecked(r["redirect_clipboard"])
+        self.drives = QCheckBox("Share local drives")
+        self.drives.setChecked(r["redirect_drives"])
+        self.printers = QCheckBox("Share printers")
+        self.printers.setChecked(r["redirect_printers"])
+        self.admin = QCheckBox("Admin / console session")
+        self.admin.setChecked(r["admin_session"])
+        self.smart = QCheckBox("Smart sizing (scale window)")
+        self.smart.setChecked(r["smart_sizing"])
+        rf.addRow("Open in:", self.open_in)
+        rf.addRow("Display:", self.screen_mode)
+        self.size_label = QLabel("Window size:")
+        rf.addRow(self.size_label, size_row)
+        for cb in (self.multimon, self.clip, self.drives, self.printers, self.admin, self.smart):
+            rf.addRow("", cb)
+        lay.addWidget(self.rdp_box)
+
+        self.notes = QPlainTextEdit(self.host.get("notes", ""))
+        self.notes.setPlaceholderText("Notes")
+        self.notes.setMaximumHeight(70)
+        lay.addWidget(self.notes)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._save)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+        self.protocol.currentIndexChanged.connect(self._protocol_changed)
+        self.screen_mode.currentIndexChanged.connect(self._mode_changed)
+        self.open_in.currentIndexChanged.connect(self._mode_changed)
+        self._protocol_changed(initial=True)
+        self._mode_changed()
+
+    def _fill_creds(self, select_id=None):
+        self.cred.clear()
+        self.cred.addItem("(Ask when connecting)", None)
+        for c in sorted(self.vault.credentials, key=lambda c: c["name"].lower()):
+            self.cred.addItem(c["name"] + (f"  ({c['username']})" if c.get("username") else ""), c["id"])
+        idx = self.cred.findData(select_id)
+        self.cred.setCurrentIndex(max(0, idx))
+
+    def _new_cred(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("New credential")
+        dlg.resize(560, 440)
+        l = QVBoxLayout(dlg)
+        ed = CredentialEditor()
+        l.addWidget(ed)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        l.addWidget(bb)
+        if dlg.exec() == QDialog.Accepted:
+            c = self.vault.upsert_credential(ed.dump(None))
+            self._fill_creds(c["id"])
+
+    def _protocol_changed(self, *_a, initial=False):
+        proto = self.protocol.currentData()
+        self.rdp_box.setVisible(proto == "rdp")
+        if not initial:
+            if proto == "rdp" and self.port.value() == 22:
+                self.port.setValue(3389)
+            elif proto == "ssh" and self.port.value() == 3389:
+                self.port.setValue(22)
+        self.adjustSize()
+
+    def _mode_changed(self, *_a):
+        # in a tab the remote desktop always fits the tab, so size only matters for a separate window
+        windowed = (self.screen_mode.currentData() == "windowed"
+                    and self.open_in.currentData() == "window")
+        self.w.setEnabled(windowed)
+        self.h.setEnabled(windowed)
+
+    def _save(self):
+        if not self.address.text().strip():
+            QMessageBox.warning(self, "Missing host", "Enter a hostname or IP address.")
+            return
+        h = self.host
+        h.update(
+            name=self.name.text().strip() or self.address.text().strip(),
+            group=self.group.currentText().strip(),
+            protocol=self.protocol.currentData(),
+            host=self.address.text().strip(),
+            port=self.port.value(),
+            credential_id=self.cred.currentData(),
+            username=self.username.text().strip(),
+            notes=self.notes.toPlainText(),
+            rdp=dict(open_in=self.open_in.currentData(), screen_mode=self.screen_mode.currentData(), width=self.w.value(),
+                     height=self.h.value(), multimon=self.multimon.isChecked(),
+                     redirect_clipboard=self.clip.isChecked(), redirect_drives=self.drives.isChecked(),
+                     redirect_printers=self.printers.isChecked(), admin_session=self.admin.isChecked(),
+                     smart_sizing=self.smart.isChecked()),
+        )
+        self.host = self.vault.upsert_host(h)
+        self.accept()
+
+
+# -------------------------------------------------------------------- prompts
+class AskCredentialsDialog(QDialog):
+    """Used when a host has no saved credential."""
+
+    def __init__(self, title: str, username: str = "", allow_save=True, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(380)
+        form = QFormLayout(self)
+        self.username = QLineEdit(username)
+        pw_w, self.password = password_field()
+        form.addRow("Username:", self.username)
+        form.addRow("Password:", pw_w)
+        self.save = QCheckBox("Save as a credential for this host")
+        if allow_save:
+            form.addRow("", self.save)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+        (self.password if username else self.username).setFocus()
+
+
+# ------------------------------------------------------------------- settings
+class SettingsDialog(QDialog):
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent)
+        self.vault = vault
+        s = vault.settings
+        self.setWindowTitle("Settings")
+        form = QFormLayout(self)
+        self.lock = QSpinBox()
+        self.lock.setRange(0, 480)
+        self.lock.setSuffix(" min")
+        self.lock.setSpecialValueText("Never")
+        self.lock.setValue(int(s["auto_lock_minutes"]))
+        self.font = QFontComboBox()
+        self.font.setFontFilters(QFontComboBox.MonospacedFonts)
+        self.font.setCurrentFont(QFont(s["font_family"]))
+        self.size = QSpinBox()
+        self.size.setRange(6, 36)
+        self.size.setValue(int(s["font_size"]))
+        self.scrollback = QSpinBox()
+        self.scrollback.setRange(100, 100000)
+        self.scrollback.setSingleStep(1000)
+        self.scrollback.setValue(int(s["scrollback_lines"]))
+        form.addRow("Auto-lock after idle:", self.lock)
+        form.addRow("Terminal font:", self.font)
+        form.addRow("Font size:", self.size)
+        form.addRow("Scrollback lines:", self.scrollback)
+        form.addRow(QLabel("<small>Font and scrollback apply to new sessions.</small>"))
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._save)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+
+    def _save(self):
+        self.vault.settings.update(auto_lock_minutes=self.lock.value(),
+                                   font_family=self.font.currentFont().family(),
+                                   font_size=self.size.value(),
+                                   scrollback_lines=self.scrollback.value())
+        self.vault.save()
+        self.accept()

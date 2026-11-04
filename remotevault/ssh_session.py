@@ -1,0 +1,199 @@
+"""SSH session running on a background thread, talking to the UI via Qt signals."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import socket
+import threading
+
+import paramiko
+from PySide6.QtCore import QObject, Signal
+
+
+def load_private_key(text: str, passphrase: str | None) -> paramiko.PKey:
+    """Parse an OpenSSH/PEM private key from text, trying each key type."""
+    text = text.strip() + "\n"
+    errors = []
+    for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+        try:
+            return cls.from_private_key(io.StringIO(text), password=passphrase or None)
+        except paramiko.PasswordRequiredException:
+            raise ValueError("This private key is encrypted - add its passphrase to the credential.")
+        except (paramiko.SSHException, ValueError) as e:
+            errors.append(f"{cls.__name__}: {e}")
+    raise ValueError("Could not read private key (supported: Ed25519, ECDSA, RSA). "
+                     "If it is a PuTTY .ppk file, export it to OpenSSH format in PuTTYgen first.")
+
+
+def fingerprint(key: paramiko.PKey) -> str:
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+class SSHSession(QObject):
+    """Signals are emitted from the worker thread; Qt queues them to the UI thread."""
+
+    data_received = Signal(bytes)
+    status = Signal(str)
+    connected = Signal()
+    closed = Signal(str)  # reason
+    # kind, payload dict -> UI must call answer_prompt()
+    prompt_request = Signal(str, dict)
+
+    def __init__(self, host: str, port: int, username: str, password: str | None = None,
+                 private_key: str | None = None, key_passphrase: str | None = None,
+                 known_host: dict | None = None, cols: int = 80, rows: int = 24):
+        super().__init__()
+        self.host, self.port, self.username = host, int(port), username
+        self.password, self.private_key, self.key_passphrase = password, private_key, key_passphrase
+        self.known_host = known_host
+        self.cols, self.rows = cols, rows
+        self._transport: paramiko.Transport | None = None
+        self._chan: paramiko.Channel | None = None
+        self._answer = None
+        self._answer_event = threading.Event()
+        self._closing = False
+        self.accepted_host_key: tuple[str, str] | None = None  # (type, b64) if user accepted a new key
+
+    # ----------------------------------------------------------- UI → worker
+    def start(self):
+        threading.Thread(target=self._run, name=f"ssh-{self.host}", daemon=True).start()
+
+    def answer_prompt(self, value):
+        self._answer = value
+        self._answer_event.set()
+
+    def send(self, data: bytes):
+        chan = self._chan
+        if chan is not None and not chan.closed:
+            try:
+                chan.sendall(data)
+            except Exception:
+                pass
+
+    def resize(self, cols: int, rows: int):
+        self.cols, self.rows = cols, rows
+        chan = self._chan
+        if chan is not None and not chan.closed:
+            try:
+                chan.resize_pty(width=cols, height=rows)
+            except Exception:
+                pass
+
+    def close(self):
+        self._closing = True
+        self._answer_event.set()
+        try:
+            if self._chan is not None:
+                self._chan.close()
+            if self._transport is not None:
+                self._transport.close()
+        except Exception:
+            pass
+
+    # --------------------------------------------------------------- worker
+    def _ask(self, kind: str, payload: dict):
+        self._answer_event.clear()
+        self._answer = None
+        self.prompt_request.emit(kind, payload)
+        self._answer_event.wait()
+        return None if self._closing else self._answer
+
+    def _verify_host_key(self, key: paramiko.PKey) -> bool:
+        key_type, key_b64 = key.get_name(), key.get_base64()
+        fp = fingerprint(key)
+        known = self.known_host
+        if known and known.get("type") == key_type and known.get("key") == key_b64:
+            return True
+        kind = "hostkey_changed" if known else "hostkey_new"
+        ok = self._ask(kind, {"host": self.host, "port": self.port, "type": key_type, "fingerprint": fp})
+        if ok:
+            self.accepted_host_key = (key_type, key_b64)
+        return bool(ok)
+
+    def _authenticate(self, t: paramiko.Transport):
+        user = self.username
+        if self.private_key:
+            pkey = load_private_key(self.private_key, self.key_passphrase)
+            try:
+                t.auth_publickey(user, pkey)
+                if t.is_authenticated():
+                    return
+            except paramiko.AuthenticationException as e:
+                if not self.password:
+                    raise paramiko.AuthenticationException(f"Public key rejected: {e}")
+
+        password = self.password
+        if not password:
+            password = self._ask("password", {"host": self.host, "user": user})
+            if password is None:
+                raise paramiko.AuthenticationException("Authentication cancelled.")
+
+        try:
+            t.auth_password(user, password)
+        except paramiko.BadAuthenticationType as e:
+            if "keyboard-interactive" not in e.allowed_types:
+                raise
+
+            def handler(title, instructions, prompts):
+                answers = []
+                for text, echo in prompts:
+                    if "password" in text.lower():
+                        answers.append(password)
+                    else:
+                        a = self._ask("interactive", {"prompt": text, "echo": echo})
+                        if a is None:
+                            raise paramiko.AuthenticationException("Authentication cancelled.")
+                        answers.append(a)
+                return answers
+
+            t.auth_interactive(user, handler)
+
+    def _run(self):
+        reason = "Connection closed."
+        try:
+            self.status.emit(f"Connecting to {self.host}:{self.port}...")
+            sock = socket.create_connection((self.host, self.port), timeout=15)
+            t = paramiko.Transport(sock)
+            self._transport = t
+            t.start_client(timeout=15)
+            if not self._verify_host_key(t.get_remote_server_key()):
+                raise ConnectionAbortedError("Host key not accepted - connection aborted.")
+            self.status.emit("Authenticating...")
+            self._authenticate(t)
+            if not t.is_authenticated():
+                raise paramiko.AuthenticationException("Authentication failed.")
+            t.set_keepalive(30)
+            chan = t.open_session()
+            chan.get_pty(term="xterm-256color", width=self.cols, height=self.rows)
+            chan.invoke_shell()
+            chan.settimeout(None)
+            self._chan = chan
+            self.connected.emit()
+            while True:
+                data = chan.recv(65536)
+                if not data:
+                    break
+                self.data_received.emit(data)
+            if chan.exit_status_ready():
+                reason = f"Session ended (exit status {chan.recv_exit_status()})."
+        except paramiko.AuthenticationException as e:
+            reason = f"Authentication failed: {e}"
+        except (socket.timeout, TimeoutError):
+            reason = "Connection timed out."
+        except socket.gaierror:
+            reason = f"Could not resolve host '{self.host}'."
+        except ConnectionRefusedError:
+            reason = f"Connection refused by {self.host}:{self.port}."
+        except Exception as e:  # noqa: BLE001
+            reason = str(e) or e.__class__.__name__
+        finally:
+            if self._closing:
+                reason = "Disconnected."
+            try:
+                if self._transport is not None:
+                    self._transport.close()
+            except Exception:
+                pass
+            self.closed.emit(reason)
