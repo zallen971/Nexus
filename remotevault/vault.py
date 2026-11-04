@@ -18,7 +18,10 @@ import copy
 import json
 import os
 import secrets
+import shutil
+import sys
 import tempfile
+import time
 import uuid
 
 from cryptography.exceptions import InvalidTag
@@ -30,7 +33,14 @@ VERSION = 1
 SCRYPT_N = 2 ** 17
 SCRYPT_R = 8
 SCRYPT_P = 1
-MIN_PASSWORD_LEN = 8
+MIN_PASSWORD_LEN = 12
+
+# Accepted range for KDF settings read from a vault file. A tampered or corrupted
+# header could otherwise ask scrypt for gigabytes of memory, or weaken the KDF.
+SCRYPT_N_RANGE = (2 ** 14, 2 ** 20)
+SCRYPT_R_RANGE = (1, 32)
+SCRYPT_P_RANGE = (1, 16)
+MIN_SALT_LEN = 16
 
 DEFAULT_SETTINGS = {
     "auto_lock_minutes": 15,
@@ -84,10 +94,24 @@ class Vault:
         self._key: bytes | None = None
         self._header: dict | None = None
         self.data: dict | None = None
+        self.short_master_password = False  # set at unlock; used to nudge the user to change it
 
     # ------------------------------------------------------------------ state
     def exists(self) -> bool:
         return os.path.isfile(self.path)
+
+    @property
+    def backup_path(self) -> str:
+        return self.path + ".bak"
+
+    def backup_exists(self) -> bool:
+        return os.path.isfile(self.backup_path)
+
+    def restore_backup(self) -> None:
+        """Put the .bak copy back as the vault (used when the main file is missing)."""
+        if self.exists():
+            raise VaultError("The vault file exists; refusing to overwrite it with the backup.")
+        shutil.copy2(self.backup_path, self.path)
 
     @property
     def is_unlocked(self) -> bool:
@@ -111,7 +135,19 @@ class Vault:
         k = header["kdf"]
         if k.get("name") != "scrypt":
             raise VaultError("Unsupported KDF")
-        return _derive_key(password, _b64d(k["salt"]), int(k["n"]), int(k["r"]), int(k["p"]))
+        try:
+            salt = _b64d(k["salt"])
+            n, r, p = int(k["n"]), int(k["r"]), int(k["p"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise VaultError("The vault file's encryption settings are damaged.") from e
+        ok = (SCRYPT_N_RANGE[0] <= n <= SCRYPT_N_RANGE[1] and n & (n - 1) == 0
+              and SCRYPT_R_RANGE[0] <= r <= SCRYPT_R_RANGE[1]
+              and SCRYPT_P_RANGE[0] <= p <= SCRYPT_P_RANGE[1]
+              and len(salt) >= MIN_SALT_LEN)
+        if not ok:
+            raise VaultError("The vault file has unexpected encryption settings, so it was not opened. "
+                             "It may be damaged or have been tampered with.")
+        return _derive_key(password, salt, n, r, p)
 
     # ------------------------------------------------------------ lifecycle
     def create(self, password: str) -> None:
@@ -119,6 +155,9 @@ class Vault:
             raise VaultError(f"Master password must be at least {MIN_PASSWORD_LEN} characters.")
         if self.exists():
             raise VaultError("A vault already exists at this location.")
+        if self.backup_exists():
+            # never let a new, empty vault's first backup overwrite an old vault's backup
+            os.replace(self.backup_path, f"{self.backup_path}.{time.strftime('%Y%m%d-%H%M%S')}")
         header = self._new_header()
         self._key = self._key_from_header(password, header)
         self._header = header
@@ -172,15 +211,19 @@ class Vault:
                 f.flush()
                 os.fsync(f.fileno())
             if os.path.exists(self.path):
-                # keep one previous copy in case something goes wrong
-                bak = self.path + ".bak"
+                # Keep one previous copy. Copy (not move) so the vault file itself is
+                # never missing, even if we crash part-way through a save.
+                fd2, bak_tmp = tempfile.mkstemp(prefix=".vault-", suffix=".baktmp", dir=folder)
+                os.close(fd2)
                 try:
-                    if os.path.exists(bak):
-                        os.remove(bak)
-                    os.replace(self.path, bak)
+                    shutil.copy2(self.path, bak_tmp)
+                    os.replace(bak_tmp, self.backup_path)
                 except OSError:
                     pass
-            os.replace(tmp, self.path)
+                finally:
+                    if os.path.exists(bak_tmp):
+                        os.remove(bak_tmp)
+            os.replace(tmp, self.path)  # atomic swap to the new contents
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
@@ -199,6 +242,7 @@ class Vault:
         self._key = self._key_from_header(new, header)
         self._header = header
         self.save()
+        self.short_master_password = False
 
     # ---------------------------------------------------------------- hosts
     @property
@@ -274,3 +318,46 @@ class Vault:
     def forget_known_host(self, host: str, port: int) -> None:
         self.data["known_hosts"].pop(self.known_host_key(host, port), None)
         self.save()
+
+
+# ------------------------------------------------------------ single instance
+class InstanceLock:
+    """Exclusive lock on '<vault>.lock' while the app has the vault open.
+
+    Two copies of the app writing the same vault would silently overwrite each
+    other's changes. The OS releases the lock if the process dies, so a crash
+    never leaves the vault stuck.
+    """
+
+    def __init__(self, vault_path: str):
+        self.path = vault_path + ".lock"
+        self._f = None
+
+    def acquire(self) -> bool:
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        f = open(self.path, "a+b")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self._f = f
+        return True
+
+    def release(self) -> None:
+        if self._f is not None:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    self._f.seek(0)
+                    msvcrt.locking(self._f.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            self._f.close()
+            self._f = None

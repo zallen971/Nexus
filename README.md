@@ -35,12 +35,17 @@ All app shortcuts use Ctrl+Shift so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...
 
 ## Security design
 
-- **Vault file**: `%APPDATA%\RemoteVault\vault.rvault` (plus one `.bak` of the previous save). Use `run.bat --vault D:\path\file.rvault` to use another location.
-- **Encryption**: AES-256-GCM. Key derived from the master password with scrypt (N=2^17, r=8, p=1, random salt). KDF settings are authenticated, so tampering is detected. A new random nonce is used on every save.
-- **Auto-lock**: after 15 minutes idle by default (Settings). Lock now with Ctrl+Shift+L. Open SSH sessions stay connected while locked; the window is hidden until you unlock.
+- **Vault file**: `%APPDATA%\RemoteVault\vault.rvault` (plus one `.bak` of the previous save). Use `run.bat --vault D:\path\file.rvault` to use another location. Saves never leave the vault file missing, even after a crash part-way through. If the vault file is ever missing but the `.bak` exists, RemoteVault offers to restore it.
+- **One copy at a time**: only one copy of the app can open a given vault, so two copies can't overwrite each other's changes.
+- **Encryption**: AES-256-GCM. Key derived from the master password with scrypt (N=2^17, r=8, p=1, random salt). KDF settings are authenticated, so tampering is detected, and a vault whose KDF settings are outside the expected range is refused. A new random nonce is used on every save.
+- **Master password**: at least 12 characters, with a strength meter when you create or change it. If your current one is shorter, you'll get a reminder after unlocking.
+- **Auto-lock**: after 15 minutes idle by default (Settings). Lock now with Ctrl+Shift+L. Locking closes any open dialogs (so no password stays on screen), takes RDP tabs out of full screen, and clears saved passwords from open tabs. Open sessions stay connected while locked. Reconnecting a tab afterwards fetches its credential from the vault again, or asks you if the host has none saved.
 - **SSH host keys** are verified. The first connection shows the fingerprint for you to confirm. If a key ever changes you get a prominent warning, and it defaults to Abort.
-- **RDP passwords**: in a tab, the password goes straight to the Remote Desktop control in memory, so nothing is written to disk. For hosts set to open in a separate window, the password goes to Windows Credential Manager (`TERMSRV/<host>`) for your logon session only. It's removed when that window closes or the app exits. In both cases it never appears on a command line or in an `.rdp` file.
-- Multi-line pastes ask for confirmation, so you can't run a block of commands by accident.
+- **SSH algorithms**: weak options (CBC ciphers, 3DES, SHA-1/MD5 MACs, SHA-1 key exchange, `ssh-rsa` signatures) are turned off. For old switches or appliances that can't connect without them, edit the host and tick **Allow legacy SSH algorithms**.
+- **SSH passwords** are dropped from memory once login finishes. The saved password is only sent automatically to a plain login prompt (`Password:`). Anything else, like one-time codes or "New password", is shown to you.
+- **RDP passwords**: in a tab, the password goes straight to the Remote Desktop control in memory, so nothing is written to disk. For hosts set to open in a separate window, the password goes to Windows Credential Manager (`TERMSRV/<host>`) for your logon session only. It's removed when that window closes or the app exits, and any credential you had already saved for that host is put back. In both cases it never appears on a command line or in an `.rdp` file. The Remote Desktop client is always started from `C:\Windows\System32`.
+- **Pasting**: control characters are stripped from pasted text, so the clipboard can't smuggle in hidden key sequences. Any paste that would run straight away (multiple lines, or a line ending in Enter) asks for confirmation.
+- **Builds**: dependency versions are pinned in `requirements.txt`. The exe is built without UPX compression, which often trips antivirus. To code-sign it, set `SIGN_CERT_THUMBPRINT` before running `build.bat`.
 
 **Limits to know about:**
 - While the vault is unlocked, decrypted secrets are held in the app's memory. Python can't reliably wipe that memory.

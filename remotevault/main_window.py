@@ -27,6 +27,16 @@ from .vault import Vault, new_id
 APP_NAME = "RemoteVault"
 
 
+SECRET_FIELDS = ("password", "private_key", "key_passphrase")
+
+
+def forget_secrets(creds: dict) -> None:
+    """Drop secrets held by an open tab (on lock). Reconnecting fetches them again."""
+    for k in SECRET_FIELDS:
+        creds.pop(k, None)
+    creds["_cleared"] = True
+
+
 # ----------------------------------------------------------------------- tab
 class SSHTab(QWidget):
     def __init__(self, main: "MainWindow", host: dict, creds: dict):
@@ -46,12 +56,25 @@ class SSHTab(QWidget):
     def is_connected(self) -> bool:
         return self.session is not None and self.term.active
 
+    def forget_secrets(self):
+        forget_secrets(self.creds)
+
     def connect_session(self):
+        if not self.main.vault.is_unlocked:
+            return  # never connect without the saved host keys to check against
+        if self.creds.get("_cleared"):
+            fresh = self.main._resolve_creds(self.host)
+            if fresh is None:
+                self.term.write_local("\x1b[33m[Reconnect cancelled.]\x1b[0m\n")
+                self.main.set_tab_state(self, connected=False)
+                return
+            self.creds = fresh
         h, c = self.host, self.creds
-        known = self.main.vault.get_known_host(h["host"], h["port"]) if self.main.vault.is_unlocked else None
+        known = self.main.vault.get_known_host(h["host"], h["port"])
         cols, rows = self.term.grid_size()
         self.session = SSHSession(h["host"], h["port"], c["username"], c.get("password"),
-                                  c.get("private_key"), c.get("key_passphrase"), known, cols, rows)
+                                  c.get("private_key"), c.get("key_passphrase"), known, cols, rows,
+                                  legacy_algorithms=bool(h.get("ssh_legacy")))
         self.session.data_received.connect(self.term.feed)
         self.session.status.connect(lambda m: self.term.write_local(f"\x1b[90m{m}\x1b[0m\n"))
         self.session.connected.connect(self._on_connected)
@@ -353,7 +376,12 @@ class MainWindow(QMainWindow):
         self.lock_status.setText(f"Auto-lock: {mins} min" if mins else "Auto-lock: off")
         self.vault_status.setText(f"Vault: {os.path.basename(self.vault.path)}")
         self.vault_status.setToolTip(self.vault.path)
-        self.statusBar().showMessage("Vault unlocked", 4000)
+        if self.vault.short_master_password:
+            self.statusBar().showMessage(
+                "Your master password is shorter than 12 characters. Consider changing it: "
+                "Vault > Change master password.", 20000)
+        else:
+            self.statusBar().showMessage("Vault unlocked", 4000)
 
     # ----------------------------------------------------------------- menus
     def _build_menus(self):
@@ -711,6 +739,7 @@ class MainWindow(QMainWindow):
             return
         self._locking = True
         self._save_ui_state()
+        self._hide_secrets()
         self.vault.lock()
         self.tree.clear()
         self.hide()
@@ -727,6 +756,19 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def _hide_secrets(self):
+        """Before locking: close every open dialog (credential editor, prompts...) so no
+        secret stays on screen, leave RDP full screen, and drop passwords held by tabs."""
+        for w in QApplication.topLevelWidgets():
+            if w is not self and isinstance(w, QDialog) and w.isVisible():
+                w.reject()
+        for i in range(self.tabs.count()):
+            t = self.tabs.widget(i)
+            if isinstance(t, RDPTab):
+                t.leave_fullscreen()
+            if isinstance(t, (SSHTab, RDPTab)):
+                t.forget_secrets()
 
     # -------------------------------------------------------------- shutdown
     def _shutdown(self):

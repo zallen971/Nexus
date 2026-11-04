@@ -161,6 +161,7 @@ class UnlockDialog(QDialog):
                 self.vault.create(pw)
             else:
                 self.vault.unlock(pw)
+                self.vault.short_master_password = len(pw) < MIN_PASSWORD_LEN
         except WrongPassword as e:
             self.setEnabled(True)
             self._reset_button()
@@ -231,7 +232,7 @@ class CredentialEditor(QWidget):
         self.name.setPlaceholderText("e.g. Domain admin, Linux root key")
         self.username = QLineEdit()
         self.domain = QLineEdit()
-        self.domain.setPlaceholderText("Optional (RDP), e.g. BJAUTO")
+        self.domain.setPlaceholderText("Optional (RDP), e.g. CONTOSO")
         pw_w, self.password = password_field()
         gen = QPushButton("Generate")
         gen.setToolTip("Fill in a random 24-character password")
@@ -486,6 +487,16 @@ class HostDialog(QDialog):
             rf.addRow("", cb)
         lay.addWidget(self.rdp_box)
 
+        # SSH options
+        self.ssh_box = QGroupBox("SSH options")
+        sf = QVBoxLayout(self.ssh_box)
+        self.ssh_legacy = QCheckBox("Allow legacy SSH algorithms (CBC ciphers, SHA-1/MD5 MACs)")
+        self.ssh_legacy.setChecked(bool(self.host.get("ssh_legacy")))
+        self.ssh_legacy.setToolTip("Only for old switches, appliances or servers that can't connect "
+                                   "otherwise. These algorithms are weaker.")
+        sf.addWidget(self.ssh_legacy)
+        lay.addWidget(self.ssh_box)
+
         self.notes = QPlainTextEdit(self.host.get("notes", ""))
         self.notes.setPlaceholderText("Notes (optional, included in search)")
         self.notes.setMaximumHeight(70)
@@ -528,6 +539,7 @@ class HostDialog(QDialog):
     def _protocol_changed(self, *_a, initial=False):
         proto = self.protocol.currentData()
         self.rdp_box.setVisible(proto == "rdp")
+        self.ssh_box.setVisible(proto == "ssh")
         if not initial:
             if proto == "rdp" and self.port.value() == 22:
                 self.port.setValue(3389)
@@ -556,6 +568,7 @@ class HostDialog(QDialog):
             credential_id=self.cred.currentData(),
             username=self.username.text().strip(),
             notes=self.notes.toPlainText(),
+            ssh_legacy=self.ssh_legacy.isChecked(),
             rdp=dict(open_in=self.open_in.currentData(), screen_mode=self.screen_mode.currentData(), width=self.w.value(),
                      height=self.h.value(), multimon=self.multimon.isChecked(),
                      redirect_clipboard=self.clip.isChecked(), redirect_drives=self.drives.isChecked(),

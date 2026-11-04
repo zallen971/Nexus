@@ -4,11 +4,33 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import re
 import socket
 import threading
 
 import paramiko
 from PySide6.QtCore import QObject, Signal
+
+
+# Weak algorithms turned off unless a host opts in to "legacy" mode for old gear.
+# Names a given paramiko version doesn't know are simply ignored.
+DISABLED_ALGORITHMS = {
+    "kex": ["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1",
+            "diffie-hellman-group-exchange-sha1"],
+    "ciphers": ["3des-cbc", "blowfish-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc"],
+    "macs": ["hmac-md5", "hmac-md5-96", "hmac-sha1-96", "hmac-sha1"],
+    "keys": ["ssh-rsa", "ssh-dss"],
+    "pubkeys": ["ssh-rsa", "ssh-dss"],
+}
+
+# Keyboard-interactive prompts we may answer with the saved password: a plain
+# login prompt only ("Password:", "bob's password:", "Password for bob@host:").
+# Anything else - one-time codes, "New password", "Verification code" - goes to the user.
+_LOGIN_PROMPT = re.compile(r"^\s*(?:\S+'s\s+)?password(?:\s+for\s+\S+)?\s*:?\s*$", re.IGNORECASE)
+
+
+def is_login_password_prompt(text: str) -> bool:
+    return bool(_LOGIN_PROMPT.match(text or ""))
 
 
 def load_private_key(text: str, passphrase: str | None) -> paramiko.PKey:
@@ -43,8 +65,10 @@ class SSHSession(QObject):
 
     def __init__(self, host: str, port: int, username: str, password: str | None = None,
                  private_key: str | None = None, key_passphrase: str | None = None,
-                 known_host: dict | None = None, cols: int = 80, rows: int = 24):
+                 known_host: dict | None = None, cols: int = 80, rows: int = 24,
+                 legacy_algorithms: bool = False):
         super().__init__()
+        self.legacy_algorithms = legacy_algorithms
         self.host, self.port, self.username = host, int(port), username
         self.password, self.private_key, self.key_passphrase = password, private_key, key_passphrase
         self.known_host = known_host
@@ -131,15 +155,20 @@ class SSHSession(QObject):
                 raise paramiko.AuthenticationException("Authentication cancelled.")
 
         try:
-            t.auth_password(user, password)
+            # fallback=False: paramiko's own fallback answers ANY single keyboard-interactive
+            # prompt (even "Verification code:") with the password. Our handler below decides.
+            t.auth_password(user, password, fallback=False)
         except paramiko.BadAuthenticationType as e:
             if "keyboard-interactive" not in e.allowed_types:
                 raise
 
+            used = [False]  # auto-answer at most once; a repeat means the password was wrong
+
             def handler(title, instructions, prompts):
                 answers = []
                 for text, echo in prompts:
-                    if "password" in text.lower():
+                    if not echo and not used[0] and is_login_password_prompt(text):
+                        used[0] = True
                         answers.append(password)
                     else:
                         a = self._ask("interactive", {"prompt": text, "echo": echo})
@@ -155,13 +184,18 @@ class SSHSession(QObject):
         try:
             self.status.emit(f"Connecting to {self.host}:{self.port}...")
             sock = socket.create_connection((self.host, self.port), timeout=15)
-            t = paramiko.Transport(sock)
+            t = paramiko.Transport(
+                sock, disabled_algorithms=None if self.legacy_algorithms else DISABLED_ALGORITHMS)
             self._transport = t
             t.start_client(timeout=15)
             if not self._verify_host_key(t.get_remote_server_key()):
                 raise ConnectionAbortedError("Host key not accepted - connection aborted.")
             self.status.emit("Authenticating...")
-            self._authenticate(t)
+            try:
+                self._authenticate(t)
+            finally:
+                # secrets aren't needed once login is done; don't keep them for the session's life
+                self.password = self.private_key = self.key_passphrase = None
             if not t.is_authenticated():
                 raise paramiko.AuthenticationException("Authentication failed.")
             t.set_keepalive(30)
@@ -186,6 +220,11 @@ class SSHSession(QObject):
             reason = f"Could not resolve host '{self.host}'."
         except ConnectionRefusedError:
             reason = f"Connection refused by {self.host}:{self.port}."
+        except paramiko.SSHException as e:
+            reason = str(e) or e.__class__.__name__
+            if "incompatible" in reason.lower() or "no acceptable" in reason.lower():
+                reason += (" - this server only offers older algorithms. If it's old hardware you "
+                           "trust, edit the host and tick 'Allow legacy SSH algorithms'.")
         except Exception as e:  # noqa: BLE001
             reason = str(e) or e.__class__.__name__
         finally:

@@ -179,7 +179,27 @@ class RDPTab(QWidget):
             except Exception:  # noqa: BLE001 - event not exposed by this control version
                 pass
 
+    def forget_secrets(self):
+        for k in ("password", "private_key", "key_passphrase"):
+            self.creds.pop(k, None)
+        self.creds["_cleared"] = True
+
+    def leave_fullscreen(self):
+        if self.ax is not None:
+            try:
+                if bool(self.ax.property("FullScreen")):
+                    self.ax.setProperty("FullScreen", False)
+            except Exception:  # noqa: BLE001
+                pass
+
     def connect_session(self):
+        if self.creds.get("_cleared") and self.main is not None:
+            fresh = self.main._resolve_creds(self.host)
+            if fresh is None:
+                self._set_state("disconnected", "Not connected")
+                self._show_message("Reconnect cancelled.\n\nClick Reconnect to try again.")
+                return
+            self.creds = fresh
         h, c = self.host, self.creds
         password = c.get("password") or ""
         if not password:

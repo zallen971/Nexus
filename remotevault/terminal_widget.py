@@ -48,6 +48,18 @@ def _qcolor(name: str, default: QColor, bold: bool = False) -> QColor:
     return c
 
 
+def sanitize_paste(text: str) -> str:
+    """Make clipboard text safe to type into a terminal.
+
+    Removes control characters (except tab and newline), including ESC and the
+    8-bit C1 controls. Without this, clipboard text could contain the "end
+    bracketed paste" sequence and run commands the user never saw.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(ch for ch in text
+                   if ch in "\t\n" or not (ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f))
+
+
 class TermScreen(pyte.Screen):
     """pyte Screen with scrollback and alternate-screen support (vim, less, htop...)."""
 
@@ -529,13 +541,16 @@ class TerminalWidget(QWidget):
         text = QGuiApplication.clipboard().text()
         if not text:
             return
-        text = text.replace("\r\n", "\n")
+        text = sanitize_paste(text)
+        if not text:
+            return
         bracketed = MODE_BRACKETED_PASTE in self.screen.mode
-        if "\n" in text.rstrip("\n") and not bracketed:
-            n = text.count("\n") + 1
-            r = QMessageBox.question(self, "Paste multiple lines",
-                                     f"You are about to paste {n} lines. Each line may run as a "
-                                     f"command on the remote host.\n\nContinue?")
+        if "\n" in text and not bracketed:
+            lines = text.rstrip("\n").count("\n") + 1
+            what = f"{lines} lines" if lines > 1 else "a line that ends with Enter"
+            r = QMessageBox.question(self, "Paste and run?",
+                                     f"You are about to paste {what}. It will run as a command on "
+                                     f"the remote host straight away.\n\nContinue?")
             if r != QMessageBox.Yes:
                 return
         text = text.replace("\n", "\r")

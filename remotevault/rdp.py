@@ -3,7 +3,9 @@
 The saved password is handed to mstsc through Windows Credential Manager
 (target "TERMSRV/<host>") using the CredWrite API directly - never on a command
 line or in the .rdp file. The credential is session-scoped and is deleted again
-when the mstsc process exits.
+when the mstsc process exits. If you already had a saved credential for that
+target (e.g. from `cmdkey /generic:TERMSRV/host`), it is backed up first and put
+back afterwards instead of being deleted.
 """
 from __future__ import annotations
 
@@ -14,7 +16,9 @@ import tempfile
 import threading
 
 IS_WINDOWS = sys.platform == "win32"
-_active_targets: set[str] = set()
+TEMP_COMMENT = "Temporary - RemoteVault"
+_active: dict[str, int] = {}               # target -> number of open mstsc windows using it
+_backups: dict[str, dict | None] = {}      # target -> the user's own credential we replaced
 _lock = threading.Lock()
 
 DEFAULT_RDP_OPTIONS = {
@@ -66,23 +70,87 @@ if IS_WINDOWS:
     _CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
     _CredDeleteW.restype = wintypes.BOOL
 
-    def _cred_write(target: str, username: str, password: str) -> None:
-        blob = password.encode("utf-16-le")
-        buf = ctypes.create_string_buffer(blob, len(blob))
+    _CredReadW = _advapi.CredReadW
+    _CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                           ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
+    _CredReadW.restype = wintypes.BOOL
+    _CredFree = _advapi.CredFree
+    _CredFree.argtypes = [ctypes.c_void_p]
+    _CredFree.restype = None
+
+    def _cred_write_raw(target: str, username: str, blob: bytes, persist: int,
+                        comment: str | None, alias: str | None = None) -> None:
+        buf = ctypes.create_string_buffer(blob, max(len(blob), 1))
         cred = CREDENTIALW()
         cred.Type = CRED_TYPE_GENERIC
         cred.TargetName = target
         cred.UserName = username
         cred.CredentialBlobSize = len(blob)
         cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))
-        cred.Persist = CRED_PERSIST_SESSION
-        cred.Comment = "Temporary - RemoteVault"
-        if not _CredWriteW(ctypes.byref(cred), 0):
-            raise OSError(ctypes.get_last_error(), "CredWrite failed")
-        ctypes.memset(buf, 0, len(blob))
+        cred.Persist = persist
+        cred.Comment = comment
+        cred.TargetAlias = alias
+        try:
+            if not _CredWriteW(ctypes.byref(cred), 0):
+                raise OSError(ctypes.get_last_error(), "CredWrite failed")
+        finally:
+            ctypes.memset(buf, 0, len(blob))
+
+    def _cred_write(target: str, username: str, password: str) -> None:
+        _cred_write_raw(target, username, password.encode("utf-16-le"), CRED_PERSIST_SESSION, TEMP_COMMENT)
+
+    def _cred_read(target: str) -> dict | None:
+        ptr = ctypes.POINTER(CREDENTIALW)()
+        if not _CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(ptr)):
+            return None
+        try:
+            c = ptr.contents
+            return {"user": c.UserName or "", "persist": c.Persist, "comment": c.Comment,
+                    "alias": c.TargetAlias,
+                    "blob": ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize)
+                    if c.CredentialBlobSize else b""}
+        finally:
+            _CredFree(ptr)
 
     def _cred_delete(target: str) -> None:
         _CredDeleteW(target, CRED_TYPE_GENERIC, 0)
+
+
+def _acquire_target(target: str, username: str, password: str) -> None:
+    """Store our temporary credential, backing up any credential the user already had."""
+    with _lock:
+        if _active.get(target, 0) == 0:
+            existing = _cred_read(target)
+            # a leftover temporary credential of ours (e.g. after a crash) isn't worth keeping
+            _backups[target] = None if (existing is None or existing["comment"] == TEMP_COMMENT) else existing
+        _cred_write(target, username, password)
+        _active[target] = _active.get(target, 0) + 1
+
+
+def _release_target(target: str) -> None:
+    """Remove our temporary credential once nothing uses it, restoring the user's own."""
+    with _lock:
+        n = _active.get(target, 0) - 1
+        if n > 0:
+            _active[target] = n
+            return
+        _active.pop(target, None)
+        backup = _backups.pop(target, None)
+        if backup:
+            try:
+                _cred_write_raw(target, backup["user"], backup["blob"], backup["persist"],
+                                backup["comment"], backup["alias"])
+                return
+            except OSError:
+                pass
+        _cred_delete(target)
+
+
+def mstsc_path() -> str:
+    """Full path to the Remote Desktop client, so a stray mstsc.exe in the current
+    folder or on PATH is never run instead."""
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(root, "System32", "mstsc.exe")
 
 
 # --------------------------------------------------------------- .rdp builder
@@ -126,30 +194,34 @@ def launch_rdp(host: str, port: int, username: str = "", password: str = "",
         targets.append(f"TERMSRV/{host}:{port}")
     stored = []
     if full_user and password:
-        for t in targets:
-            _cred_write(t, full_user, password)
-            stored.append(t)
-        with _lock:
-            _active_targets.update(stored)
+        try:
+            for t in targets:
+                _acquire_target(t, full_user, password)
+                stored.append(t)
+        except OSError:
+            for t in stored:
+                _release_target(t)
+            raise
 
     fd, rdp_path = tempfile.mkstemp(prefix="rv-", suffix=".rdp")
     with os.fdopen(fd, "w", encoding="utf-16") as f:
         f.write(build_rdp_file(host, port, full_user, options or {}))
 
     try:
-        proc = subprocess.Popen(["mstsc.exe", rdp_path])
+        exe = mstsc_path()
+        if not os.path.isfile(exe):
+            raise FileNotFoundError(f"Remote Desktop client not found at {exe}")
+        proc = subprocess.Popen([exe, rdp_path])
     except Exception:
         for t in stored:
-            _cred_delete(t)
+            _release_target(t)
         os.remove(rdp_path)
         raise
 
     def cleanup():
         proc.wait()
         for t in stored:
-            _cred_delete(t)
-        with _lock:
-            _active_targets.difference_update(stored)
+            _release_target(t)
         try:
             os.remove(rdp_path)
         except OSError:
@@ -166,6 +238,8 @@ def cleanup_all() -> None:
     if not IS_WINDOWS:
         return
     with _lock:
-        for t in list(_active_targets):
-            _cred_delete(t)
-        _active_targets.clear()
+        targets = list(_active)
+    for t in targets:
+        with _lock:
+            _active[t] = 1  # force a full release regardless of open windows
+        _release_target(t)

@@ -1,4 +1,6 @@
-PySide6>=6.6
-paramiko>=3.4
-pyte>=0.8.2
-cryptography>=42
+# Exact versions, so every build uses the code that was tested.
+# To upgrade: change a version here, run setup.bat, and test before building.
+PySide6==6.12.0
+paramiko==5.0.0
+pyte==0.8.2
+cryptography==50.0.2
