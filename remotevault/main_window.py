@@ -196,6 +196,11 @@ class MainWindow(QMainWindow):
         self.tree.setIndentation(14)
         self.tree.setRootIsDecorated(True)
         self.tree.itemActivated.connect(self._item_activated)
+        # folders the user left open, restored on next launch (stored in the encrypted vault)
+        self._expanded = set(vault.settings.get("expanded_groups") or [])
+        self._filling = False
+        self.tree.itemExpanded.connect(lambda it: self._group_toggled(it, True))
+        self.tree.itemCollapsed.connect(lambda it: self._group_toggled(it, False))
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.empty = QLabel()
@@ -405,10 +410,7 @@ class MainWindow(QMainWindow):
         total = len(self.vault.hosts)
         self.count_badge.setText(str(total))
         q = self.search.text().strip().lower()
-        expanded = {self.tree.topLevelItem(i).data(0, Qt.UserRole + 1)
-                    for i in range(self.tree.topLevelItemCount())
-                    if self.tree.topLevelItem(i).isExpanded()}
-        first_fill = self.tree.topLevelItemCount() == 0
+        self._filling = True  # expand/collapse signals during a rebuild aren't user actions
         self.tree.clear()
         groups: dict[str, QTreeWidgetItem] = {}
         hosts = sorted(self.vault.hosts, key=lambda h: (h.get("group", "").lower(), h["name"].lower()))
@@ -430,7 +432,7 @@ class MainWindow(QMainWindow):
                     gi.setFlags(Qt.ItemIsEnabled)
                     gi.setData(0, Qt.UserRole + 1, g)
                     self.tree.addTopLevelItem(gi)
-                    gi.setExpanded(bool(q) or first_fill or g in expanded)
+                    gi.setExpanded(bool(q) or g in self._expanded)
                     groups[g] = gi
                 parent = groups[g]
             default_port = 22 if h["protocol"] == "ssh" else 3389
@@ -452,6 +454,30 @@ class MainWindow(QMainWindow):
             self.tree_stack.setCurrentIndex(1)
         else:
             self.tree_stack.setCurrentIndex(0)
+        self._filling = False
+
+    def _group_toggled(self, item: QTreeWidgetItem, expanded: bool):
+        group = item.data(0, Qt.UserRole + 1)
+        # ignore rebuilds and search results (search temporarily opens every matching folder)
+        if not group or self._filling or self.search.text().strip():
+            return
+        if expanded:
+            self._expanded.add(group)
+        else:
+            self._expanded.discard(group)
+
+    def _save_ui_state(self):
+        """Remember open folders in the vault. Called on lock and exit, not on every click."""
+        if not self.vault.is_unlocked:
+            return
+        groups = {h.get("group") for h in self.vault.hosts if h.get("group")}
+        state = sorted(self._expanded & groups)
+        if self.vault.settings.get("expanded_groups") != state:
+            self.vault.settings["expanded_groups"] = state
+            try:
+                self.vault.save()
+            except Exception:  # noqa: BLE001 - never block lock/exit over a UI preference
+                pass
 
     def _selected_host(self) -> dict | None:
         it = self.tree.currentItem()
@@ -684,6 +710,7 @@ class MainWindow(QMainWindow):
         if self._locking:
             return
         self._locking = True
+        self._save_ui_state()
         self.vault.lock()
         self.tree.clear()
         self.hide()
@@ -717,5 +744,6 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         self._shutdown()
+        self._save_ui_state()
         self.vault.lock()
         e.accept()
