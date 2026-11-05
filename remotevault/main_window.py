@@ -7,11 +7,11 @@ import time
 
 import os
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QHeaderView,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QTabBar,
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStyledItemDelegate, QTabBar,
                                QTabWidget, QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -166,6 +166,24 @@ SESSION_TABS = (SSHTab, RDPTab, LocalTab, SerialTab)
 
 
 # --------------------------------------------------------------- idle watcher
+class MiddleElideDelegate(QStyledItemDelegate):
+    """Shorten long addresses in the middle so both the start and the domain stay visible."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.textElideMode = Qt.ElideMiddle
+
+
+class HostTree(QTreeWidget):
+    """Host list that reports resizes, so the columns can be refitted."""
+
+    resized = Signal()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.resized.emit()
+
+
 class ActivityFilter(QObject):
     def __init__(self):
         super().__init__()
@@ -221,12 +239,17 @@ class MainWindow(QMainWindow):
         self.search.returnPressed.connect(self._connect_first_match)
         ll.addWidget(self.search)
 
-        self.tree = QTreeWidget()
+        self.tree = HostTree()
         self.tree.setHeaderLabels(["Name", "Address"])
         self.tree.setHeaderHidden(True)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        # address column is sized by _fit_columns (capped), never by its longest entry,
+        # so a long hostname can't squeeze the name column to nothing
+        self.tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.tree.setTextElideMode(Qt.ElideRight)            # names: "Domain contr..."
+        self.tree.setItemDelegateForColumn(1, MiddleElideDelegate(self.tree))  # "ec2-52...aws.com"
+        self.tree.resized.connect(self._fit_columns)
         self.tree.setIconSize(QSize(20, 20))
         self.tree.setIndentation(14)
         self.tree.setRootIsDecorated(True)
@@ -507,6 +530,7 @@ class MainWindow(QMainWindow):
                     gi.setFlags(Qt.ItemIsEnabled)
                     gi.setData(0, Qt.UserRole + 1, g)
                     self.tree.addTopLevelItem(gi)
+                    gi.setFirstColumnSpanned(True)  # folder names use the full row width
                     gi.setExpanded(bool(q) or g in self._expanded)
                     groups[g] = gi
                 parent = groups[g]
@@ -517,6 +541,7 @@ class MainWindow(QMainWindow):
                 addr = h["host"] + ("" if int(h["port"]) == default_port else f":{h['port']}")
             it = QTreeWidgetItem([h["name"], addr])
             it.setForeground(1, QColor(C["dim"]))
+            it.setToolTip(1, addr)
             it.setIcon(0, self.icons.get(h["protocol"], self.icon_ssh))
             it.setData(0, Qt.UserRole, h["id"])
             kind = ("CONSOLE  " + describe(serial_config(h))) if h["protocol"] == "serial" else h["protocol"].upper()
@@ -535,6 +560,20 @@ class MainWindow(QMainWindow):
         else:
             self.tree_stack.setCurrentIndex(0)
         self._filling = False
+        self._fit_columns()
+
+    def _fit_columns(self):
+        """Address column: as wide as the longest address, but at most ~45% of the
+        sidebar, so host names always keep most of the room (long ones are elided)."""
+        fm = self.tree.fontMetrics()
+        widest = 0
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            for it in [top] + [top.child(j) for j in range(top.childCount())]:
+                if it.data(0, Qt.UserRole):
+                    widest = max(widest, fm.horizontalAdvance(it.text(1)))
+        cap = max(70, int(self.tree.viewport().width() * 0.45))
+        self.tree.header().resizeSection(1, min(widest + 18, cap))
 
     def _group_toggled(self, item: QTreeWidgetItem, expanded: bool):
         group = item.data(0, Qt.UserRole + 1)
