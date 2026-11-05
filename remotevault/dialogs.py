@@ -650,18 +650,54 @@ class AskCredentialsDialog(QDialog):
 class SettingsDialog(QDialog):
     def __init__(self, vault: Vault, parent=None):
         super().__init__(parent)
+        from . import remember
         self.vault = vault
         s = vault.settings
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(420)
-        form = QFormLayout(self)
-        form.setContentsMargins(20, 18, 20, 14)
-        form.setVerticalSpacing(10)
+        self.setMinimumWidth(480)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 14)
+        lay.setSpacing(12)
+
+        # ------------------------------------------------------------ security
+        sec = QGroupBox("Security")
+        sl = QVBoxLayout(sec)
+        sl.setSpacing(8)
+        minutes = int(s.get("auto_lock_minutes") or 0)
+        lock_row = QHBoxLayout()
+        self.lock_on = QCheckBox("Lock automatically when idle, after")
+        self.lock_on.setChecked(minutes > 0)
         self.lock = QSpinBox()
-        self.lock.setRange(0, 480)
+        self.lock.setRange(1, 480)
         self.lock.setSuffix(" min")
-        self.lock.setSpecialValueText("Never")
-        self.lock.setValue(int(s["auto_lock_minutes"]))
+        self.lock.setValue(minutes or int(s.get("auto_lock_last_minutes") or 15))
+        self.lock.setEnabled(minutes > 0)
+        self.lock_on.toggled.connect(self.lock.setEnabled)
+        lock_row.addWidget(self.lock_on)
+        lock_row.addWidget(self.lock)
+        lock_row.addStretch()
+        sl.addLayout(lock_row)
+
+        self.stay = QCheckBox("Stay signed in on this computer")
+        self.stay.setChecked(vault.stays_signed_in)
+        self.stay.setEnabled(remember.available() or vault.stays_signed_in)
+        sl.addWidget(self.stay)
+        if remember.available():
+            text = (f"Opens without asking for the master password. The vault key is kept in "
+                    f"{remember.store_name()}, so anyone using this computer as you can open the "
+                    "vault. Locking still asks for the master password.")
+        else:
+            text = f"Not available on this computer: {remember.unavailable_reason()}."
+        stay_note = QLabel(text)
+        stay_note.setObjectName("hint")
+        stay_note.setWordWrap(True)
+        sl.addWidget(stay_note)
+        lay.addWidget(sec)
+
+        # ------------------------------------------------------------ terminal
+        term = QGroupBox("Terminal")
+        form = QFormLayout(term)
+        form.setVerticalSpacing(10)
         self.font = QFontComboBox()
         self.font.setFontFilters(QFontComboBox.MonospacedFonts)
         self.font.setCurrentFont(QFont(s["font_family"]))
@@ -672,20 +708,33 @@ class SettingsDialog(QDialog):
         self.scrollback.setRange(100, 100000)
         self.scrollback.setSingleStep(1000)
         self.scrollback.setValue(int(s["scrollback_lines"]))
-        form.addRow("Auto-lock after idle:", self.lock)
-        form.addRow("Terminal font:", self.font)
+        form.addRow("Font:", self.font)
         form.addRow("Font size:", self.size)
         form.addRow("Scrollback lines:", self.scrollback)
         note = QLabel("Font and scrollback apply to new sessions.")
         note.setObjectName("hint")
         form.addRow(note)
+        lay.addWidget(term)
+
+        self.error = error_label()
+        lay.addWidget(self.error)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
-        form.addRow(bb)
+        lay.addWidget(bb)
 
     def _save(self):
-        self.vault.settings.update(auto_lock_minutes=self.lock.value(),
+        from .remember import RememberError
+        self.error.setText("")
+        if self.stay.isChecked() != self.vault.stays_signed_in:
+            try:
+                self.vault.set_stay_signed_in(self.stay.isChecked())
+            except (RememberError, VaultError) as e:
+                self.error.setText(str(e))
+                self.stay.setChecked(self.vault.stays_signed_in)
+                return
+        self.vault.settings.update(auto_lock_minutes=self.lock.value() if self.lock_on.isChecked() else 0,
+                                   auto_lock_last_minutes=self.lock.value(),
                                    font_family=self.font.currentFont().family(),
                                    font_size=self.size.value(),
                                    scrollback_lines=self.scrollback.value())

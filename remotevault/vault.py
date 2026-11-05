@@ -97,6 +97,7 @@ class Vault:
         self._header: dict | None = None
         self.data: dict | None = None
         self.short_master_password = False  # set at unlock; used to nudge the user to change it
+        self.signed_in_automatically = False  # opened with the saved key ('stay signed in')
 
     # ------------------------------------------------------------------ state
     def exists(self) -> bool:
@@ -166,7 +167,7 @@ class Vault:
         self.data = _empty_data()
         self.save()
 
-    def unlock(self, password: str) -> None:
+    def _read_file(self) -> tuple[dict, dict]:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 blob = json.load(f)
@@ -177,7 +178,35 @@ class Vault:
         if blob.get("version") != VERSION:
             raise VaultError(f"Unsupported vault version {blob.get('version')}.")
         header = {k: blob[k] for k in ("format", "version", "kdf", "cipher")}
-        key = self._key_from_header(password, header)
+        return blob, header
+
+    def unlock(self, password: str) -> None:
+        blob, header = self._read_file()
+        self._open(self._key_from_header(password, header), blob, header)
+        self.signed_in_automatically = False
+
+    def unlock_with_saved_key(self) -> bool:
+        """'Stay signed in': open with the key saved in the OS secret store, if any.
+
+        Returns False (and discards the saved key) if there isn't one or it no longer
+        fits this vault, e.g. the master password was changed on another computer.
+        """
+        from . import remember
+        key = remember.load(self.path)
+        if key is None:
+            if remember.is_saved(self.path):
+                remember.forget(self.path)  # marker without a readable key: clean it up
+            return False
+        try:
+            blob, header = self._read_file()
+            self._open(key, blob, header)
+        except VaultError:
+            remember.forget(self.path)
+            return False
+        self.signed_in_automatically = True
+        return True
+
+    def _open(self, key: bytes, blob: dict, header: dict) -> None:
         try:
             plain = AESGCM(key).decrypt(_b64d(blob["nonce"]), _b64d(blob["ciphertext"]), self._aad(header))
         except InvalidTag:
@@ -245,6 +274,29 @@ class Vault:
         self._header = header
         self.save()
         self.short_master_password = False
+        from . import remember
+        if remember.is_saved(self.path):
+            # the key changed with the password: keep 'stay signed in' working
+            try:
+                remember.save(self.path, self._key)
+            except remember.RememberError:
+                remember.forget(self.path)
+
+    # ------------------------------------------------------- stay signed in
+    @property
+    def stays_signed_in(self) -> bool:
+        from . import remember
+        return remember.is_saved(self.path)
+
+    def set_stay_signed_in(self, enabled: bool) -> None:
+        """Save (or remove) this vault's key in the OS secret store. Raises RememberError."""
+        from . import remember
+        if not enabled:
+            remember.forget(self.path)
+            return
+        if not self.is_unlocked:
+            raise VaultError("Vault is locked.")
+        remember.save(self.path, self._key)
 
     # ---------------------------------------------------------------- hosts
     @property

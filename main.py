@@ -43,7 +43,10 @@ def main():
                 except (OSError, VaultError) as e:
                     QMessageBox.critical(None, APP_NAME, f"Could not restore the backup:\n{e}")
                     return 1
-        if UnlockDialog(vault).exec() != QDialog.Accepted:
+        # 'Stay signed in' (Settings): open with the key saved in the OS secret store;
+        # otherwise (or if it no longer fits) ask for the master password as usual
+        signed_in = vault.exists() and vault.unlock_with_saved_key()
+        if not signed_in and UnlockDialog(vault).exec() != QDialog.Accepted:
             return 0
         win = MainWindow(vault)
         win.show()

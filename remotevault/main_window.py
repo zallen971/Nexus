@@ -443,9 +443,13 @@ class MainWindow(QMainWindow):
             return
         mins = int(self.vault.settings.get("auto_lock_minutes", 0) or 0)
         self.lock_status.setText(f"Auto-lock: {mins} min" if mins else "Auto-lock: off")
-        self.vault_status.setText(f"Vault: {os.path.basename(self.vault.path)}")
+        self.vault_status.setText(f"Vault: {os.path.basename(self.vault.path)}"
+                                  + ("  ·  Stays signed in" if self.vault.stays_signed_in else ""))
         self.vault_status.setToolTip(self.vault.path)
-        if self.vault.short_master_password:
+        if self.vault.signed_in_automatically:
+            self.vault.signed_in_automatically = False  # say it once per launch
+            self.statusBar().showMessage("Signed in automatically (Stay signed in is on - see Settings).", 8000)
+        elif self.vault.short_master_password:
             self.statusBar().showMessage(
                 "Your master password is shorter than 12 characters. Consider changing it: "
                 "Vault > Change master password.", 20000)
