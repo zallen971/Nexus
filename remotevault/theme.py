@@ -32,6 +32,8 @@ C = {
     "brand": "#7c5cff",
     "ssh": "#2fbf8f",
     "rdp": "#4f8cff",
+    "serial": "#f2994a",
+    "local": "#a78bfa",
     "ok": "#3ccf7a",
     "warn": "#f2b84b",
     "danger": "#f06262",
@@ -81,6 +83,12 @@ QToolBar#mainToolbar QToolButton {{
 }}
 QToolBar#mainToolbar QToolButton:hover {{ background: {raised}; border-color: {border}; }}
 QToolBar#mainToolbar QToolButton:pressed {{ background: {hover}; }}
+QToolBar#mainToolbar QToolButton[popupMode="1"] {{ padding-right: 22px; }}
+QToolBar#mainToolbar QToolButton::menu-button {{
+    border: none; background: transparent; width: 18px;
+    border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+}}
+QToolBar#mainToolbar QToolButton::menu-button:hover {{ background: {hover}; }}
 
 /* ---------- buttons ---------- */
 QPushButton {{
@@ -172,6 +180,12 @@ QProgressBar#strength {{ background: {surface}; border: none; border-radius: 2px
 
 /* ---------- named regions ---------- */
 #sidebar {{ background: {sidebar}; }}
+#sideTabs QTabBar {{ background: {sidebar}; }}
+#sideTabs QTabBar::tab {{ min-width: 0; padding: 9px 10px; background: {sidebar}; font-weight: 600; }}
+#sideTabs QTabBar::tab:selected {{ background: {sidebar}; color: {text}; border-bottom: 2px solid {accent}; }}
+#sideTabs QTabBar::tab:hover:!selected {{ color: {text}; }}
+#notesList::item {{ padding: 6px 6px; }}
+#notesSplit::handle {{ background: transparent; }}
 #sidebarTitle {{ color: {dim}; font-weight: 700; font-size: 8.5pt; letter-spacing: 1px; }}
 #countBadge {{
     color: {muted}; background: {raised}; border-radius: 8px; padding: 1px 7px; font-size: 8.5pt;
@@ -251,7 +265,28 @@ def _draw_glyph(p: QPainter, name: str, r: QRectF, color: str, width: float = 1.
     p.setBrush(Qt.NoBrush)
     x, y, w, h = r.x(), r.y(), r.width(), r.height()
     cx, cy = r.center().x(), r.center().y()
-    if name == "close":
+    if name == "plug":  # serial (DB9-style) connector
+        path = QPainterPath(QPointF(x + w * .08, y + h * .28))
+        path.lineTo(QPointF(x + w * .92, y + h * .28))
+        path.lineTo(QPointF(x + w * .80, y + h * .72))
+        path.lineTo(QPointF(x + w * .20, y + h * .72))
+        path.closeSubpath()
+        p.drawPath(path)
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        for i in range(4):
+            p.drawEllipse(QPointF(x + w * (.29 + i * .14), y + h * .42), w * .045, w * .045)
+        for i in range(3):
+            p.drawEllipse(QPointF(x + w * (.36 + i * .14), y + h * .58), w * .045, w * .045)
+        p.restore()
+    elif name == "prompt":  # local shell: big chevron + underscore
+        path = QPainterPath(QPointF(x + w * .16, y + h * .26))
+        path.lineTo(QPointF(x + w * .44, y + h * .5))
+        path.lineTo(QPointF(x + w * .16, y + h * .74))
+        p.drawPath(path)
+        p.drawLine(QPointF(x + w * .52, y + h * .76), QPointF(x + w * .86, y + h * .76))
+    elif name == "close":
         p.drawLine(QPointF(x + w * .28, y + h * .28), QPointF(x + w * .72, y + h * .72))
         p.drawLine(QPointF(x + w * .72, y + h * .28), QPointF(x + w * .28, y + h * .72))
     elif name == "plus":
@@ -333,7 +368,7 @@ def protocol_icon(protocol: str, state: str | None = None, size: int = 20) -> QI
 
     state: None (plain), "connected" (green dot), "offline" (grey dot, dimmed tile).
     """
-    color = C["ssh"] if protocol == "ssh" else C["rdp"]
+    color = C.get(protocol, C["ssh"])
     if state == "offline":
         color = C["offline"]
     pm, p = _canvas(size)
@@ -343,7 +378,8 @@ def protocol_icon(protocol: str, state: str | None = None, size: int = 20) -> QI
     p.setBrush(tile)
     p.drawRoundedRect(QRectF(0.5, 0.5, size - 1, size - 1), size * .26, size * .26)
     inset = size * .2
-    _draw_glyph(p, "terminal" if protocol == "ssh" else "monitor",
+    glyph = {"ssh": "terminal", "rdp": "monitor", "serial": "plug", "local": "prompt"}.get(protocol, "terminal")
+    _draw_glyph(p, glyph,
                 QRectF(inset, inset, size - 2 * inset, size - 2 * inset), color, 1.4)
     if state:
         d = size * .36

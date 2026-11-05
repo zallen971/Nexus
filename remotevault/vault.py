@@ -84,6 +84,7 @@ def _empty_data() -> dict:
         "hosts": [],
         "credentials": [],
         "known_hosts": {},
+        "notes": [],
         "settings": dict(DEFAULT_SETTINGS),
     }
 
@@ -302,6 +303,35 @@ class Vault:
 
     def hosts_using_credential(self, cred_id: str) -> list[dict]:
         return [h for h in self.hosts if h.get("credential_id") == cred_id]
+
+    # ----------------------------------------------------------------- notes
+    # Same format as earlier RemoteVault builds: {id, title, body, created, updated}
+    # with Unix timestamps, so notes written by those builds show up unchanged.
+    @property
+    def notes(self) -> list[dict]:
+        return self.data["notes"]
+
+    def get_note(self, note_id: str | None) -> dict | None:
+        return next((n for n in self.notes if n["id"] == note_id), None) if note_id else None
+
+    def upsert_note(self, note: dict) -> dict:
+        note = copy.deepcopy(note)
+        now = time.time()
+        note.setdefault("id", new_id())
+        note.setdefault("created", now)
+        note["updated"] = now
+        for i, n in enumerate(self.notes):
+            if n["id"] == note["id"]:
+                self.notes[i] = note
+                break
+        else:
+            self.notes.append(note)
+        self.save()
+        return note
+
+    def delete_note(self, note_id: str) -> None:
+        self.data["notes"] = [n for n in self.notes if n["id"] != note_id]
+        self.save()
 
     # ----------------------------------------------------------- known hosts
     @staticmethod

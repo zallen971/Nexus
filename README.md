@@ -1,9 +1,11 @@
 # RemoteVault
 
-A personal SSH + RDP connection manager for Windows with an encrypted credential vault.
+A personal SSH, RDP and serial-console connection manager for Windows, with local terminals and an encrypted credential vault.
 
 - **SSH** opens in tabs inside the app (xterm-256color terminal, scrollback, copy/paste, full-screen apps like vim/htop/less).
 - **RDP** also opens in tabs, using Windows' own Remote Desktop engine, so the sessions behave like normal Remote Desktop. Each host can be set to open in a separate Remote Desktop window instead.
+- **Console** connections to switches, routers and firewalls over a COM port / USB console cable, in tabs.
+- **Local terminal** tabs running Command Prompt, Windows PowerShell or PowerShell 7. Flip a tab between shells with its **Shell** picker.
 - **Vault**: all hosts, passwords, and SSH keys are stored in one encrypted file, unlocked with a master password.
 
 ## Setup (one time)
@@ -18,8 +20,11 @@ Optional: `build.bat` builds `RemoteVault.exe`, installs it to `%LOCALAPPDATA%\P
 
 - **New host** (Ctrl+Shift+N): name, group, SSH or RDP, address, port, and a saved credential.
 - **Credentials** (Ctrl+Shift+K): username, password, optional domain (RDP), optional SSH private key + passphrase. One credential can be shared by many hosts, so a password change only needs updating once.
+- **Notes** (Ctrl+Shift+J for a new note): the **Notes** tab in the left sidebar keeps a searchable list of notes with an editor underneath, so you can jot commands, IPs and steps while you work in SSH or RDP tabs. Notes save automatically as you type and are stored encrypted in the vault. The sidebar reopens on whichever tab you used last.
 - Double-click a host to connect. Type in the search box and press Enter to connect to the first match.
 - **Quick SSH** (Ctrl+Shift+T): `user@host:port` without saving a host.
+- **Console** (Ctrl+Shift+S): connect to a COM port without saving a host (or tick *Save as a console host*).
+- **Terminal** (Ctrl+Shift+E): opens your default shell. Use the arrow next to the toolbar button to pick a specific shell.
 - If a host has no credential, you're asked at connect time and can save it.
 
 ### Terminal keys
@@ -52,12 +57,27 @@ All app shortcuts use Ctrl+Shift so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...
 - Whoever knows your master password can open the vault, and a forgotten master password **can't be recovered**. Back up the vault file (it's encrypted, so a copy on OneDrive or a USB drive is fine).
 - This is a personal tool. It has not had a professional security review. If you plan to store company admin credentials in it, check with IT/security that this is allowed under company policy.
 
+## Local terminals
+
+- Uses Windows' built-in pseudo console (ConPTY, Windows 10 1809 or newer). No extra software is needed.
+- The **Shell** picker at the top of the tab switches between Command Prompt, Windows PowerShell and PowerShell 7 (if installed). Switching closes the current shell in that tab. The last shell you picked becomes the default.
+- Shells start in your user folder. If a shell exits, press Enter (or **Restart**) for a new one.
+- Shells run as you, with your normal permissions. Locking the vault hides the window but doesn't stop running shells.
+
+## Console connections
+
+- Add a saved console with **New host** and protocol **Console (serial / COM port)**: pick the COM port, speed and line settings (most network gear uses **9600 8N1**, no flow control). Console hosts go in a **Console** group by default.
+- USB console cables often get a different COM number when plugged into another USB port. If the saved port isn't there, RemoteVault asks which port to use and remembers it.
+- In the tab: change **Baud** on the fly, **Send break** for ROMMON / password recovery, and, if the host has a saved credential, **Type username** / **Type password** to send it to the login prompt.
+- A COM port can only be open in one place at a time. If PuTTY or a vendor tool has the port, close it first.
+
 ## RDP tabs
 
 - The remote desktop resizes to fit the tab. On high-DPI screens like a Surface, it starts scaled and switches to sharp, native resolution a moment after you log in. That needs Windows 8.1 / Server 2012 R2 or newer on the remote side; older servers stay scaled.
 - **Full screen** button: the normal Remote Desktop bar appears at the top of the screen so you can return to the tab.
 - When you click inside a session, the keyboard goes to the remote PC. Use the mouse to switch tabs. Ctrl+Alt+End sends Ctrl+Alt+Del to the remote PC.
 - To use the classic separate window for a host, Edit the host and set **RDP options > Open in > Separate Remote Desktop window**.
+- Tabs always open inside the app. **Display**, **Use all monitors** and **Smart sizing** only apply to separate windows. In a tab, use the **Full screen** button: the session switches to your monitor's resolution, and fits the tab again when you return.
 - If the embedded control can't load, RemoteVault opens a separate Remote Desktop window automatically.
 
 ## Supported SSH keys

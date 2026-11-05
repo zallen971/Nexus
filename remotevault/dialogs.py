@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout, QWidget)
 
 from .rdp import DEFAULT_RDP_OPTIONS
+from .serial_console import SerialSettings
 from .theme import C, app_logo, line_icon, password_strength, protocol_icon, set_variant
 from .vault import MIN_PASSWORD_LEN, Vault, VaultError, WrongPassword
 
@@ -415,7 +416,8 @@ class HostDialog(QDialog):
         self.protocol = QComboBox()
         self.protocol.addItem(protocol_icon("ssh"), "SSH", "ssh")
         self.protocol.addItem(protocol_icon("rdp"), "RDP (Remote Desktop)", "rdp")
-        self.protocol.setCurrentIndex(0 if self.host.get("protocol", "ssh") == "ssh" else 1)
+        self.protocol.addItem(protocol_icon("serial"), "Console (serial / COM port)", "serial")
+        self.protocol.setCurrentIndex(max(0, self.protocol.findData(self.host.get("protocol", "ssh"))))
         self.address = QLineEdit(self.host.get("host", ""))
         self.address.setPlaceholderText("hostname or IP")
         self.port = QSpinBox()
@@ -440,6 +442,7 @@ class HostDialog(QDialog):
         form.addRow("Group:", self.group)
         form.addRow("Protocol:", self.protocol)
         form.addRow("Host:", addr_row)
+        self.form, self.addr_row = form, addr_row
         form.addRow("Credential:", cred_row)
         form.addRow("Username:", self.username)
         lay.addLayout(form)
@@ -497,6 +500,19 @@ class HostDialog(QDialog):
         sf.addWidget(self.ssh_legacy)
         lay.addWidget(self.ssh_box)
 
+        # Console (serial) options
+        self.serial_box = QGroupBox("Console options")
+        sl = QVBoxLayout(self.serial_box)
+        is_serial = self.host.get("protocol") == "serial"
+        self.serial = SerialSettings(self.host.get("serial"), self.host.get("host", "") if is_serial else "")
+        sl.addWidget(self.serial)
+        cred_note = QLabel("A credential is optional here: it adds Type username / Type password "
+                           "buttons to the console tab.")
+        cred_note.setObjectName("hint")
+        cred_note.setWordWrap(True)
+        sl.addWidget(cred_note)
+        lay.addWidget(self.serial_box)
+
         self.notes = QPlainTextEdit(self.host.get("notes", ""))
         self.notes.setPlaceholderText("Notes (optional, included in search)")
         self.notes.setMaximumHeight(70)
@@ -540,31 +556,47 @@ class HostDialog(QDialog):
         proto = self.protocol.currentData()
         self.rdp_box.setVisible(proto == "rdp")
         self.ssh_box.setVisible(proto == "ssh")
+        self.serial_box.setVisible(proto == "serial")
+        self.form.setRowVisible(self.addr_row, proto != "serial")
         if not initial:
-            if proto == "rdp" and self.port.value() == 22:
+            if proto == "rdp" and self.port.value() in (1, 22):
                 self.port.setValue(3389)
-            elif proto == "ssh" and self.port.value() == 3389:
+            elif proto == "ssh" and self.port.value() in (1, 3389):
                 self.port.setValue(22)
+            if proto == "serial" and not self.group.currentText().strip():
+                self.group.setCurrentText("Console")
+            if proto != "serial" and self.address.text().strip() == self.serial.port_name():
+                self.address.clear()
         self.adjustSize()
 
     def _mode_changed(self, *_a):
-        # in a tab the remote desktop always fits the tab, so size only matters for a separate window
-        windowed = (self.screen_mode.currentData() == "windowed"
-                    and self.open_in.currentData() == "window")
+        # A tab always shows the remote desktop inside the tab, sized to fit (use its Full screen
+        # button when you want full screen). These options only apply to a separate window.
+        separate = self.open_in.currentData() == "window"
+        windowed = separate and self.screen_mode.currentData() == "windowed"
+        for w in (self.screen_mode, self.multimon, self.smart):
+            w.setEnabled(separate)
+            w.setToolTip("" if separate else "Only for 'Separate Remote Desktop window'. "
+                                              "In a tab, use the tab's Full screen button.")
         self.w.setEnabled(windowed)
         self.h.setEnabled(windowed)
 
     def _save(self):
-        if not self.address.text().strip():
-            QMessageBox.warning(self, "Missing host", "Enter a hostname or IP address.")
+        serial = self.protocol.currentData() == "serial"
+        address = self.serial.port_name() if serial else self.address.text().strip()
+        if not address:
+            QMessageBox.warning(self, "Missing host", "Choose a COM port." if serial
+                                else "Enter a hostname or IP address.")
             return
         h = self.host
+        if serial:
+            h["serial"] = self.serial.config()
         h.update(
-            name=self.name.text().strip() or self.address.text().strip(),
+            name=self.name.text().strip() or address,
             group=self.group.currentText().strip(),
             protocol=self.protocol.currentData(),
-            host=self.address.text().strip(),
-            port=self.port.value(),
+            host=address,
+            port=0 if serial else self.port.value(),
             credential_id=self.cred.currentData(),
             username=self.username.text().strip(),
             notes=self.notes.toPlainText(),
