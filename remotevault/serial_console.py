@@ -1,6 +1,7 @@
 """Serial console connections (COM ports, USB console cables) for switches, routers, firewalls."""
 from __future__ import annotations
 
+import os
 import re
 import threading
 
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QVBoxLayout, QWidget)
 
 from .terminal_widget import TerminalWidget
+from .platform_utils import serial_port_example, serial_port_word
 from .theme import C, line_icon, set_variant
 
 SERIAL_DEFAULTS = {"baud": 9600, "bytesize": 8, "parity": "N", "stopbits": 1, "flow": "none"}
@@ -30,7 +32,7 @@ def describe(cfg: dict) -> str:
 
 
 def list_ports() -> list[tuple[str, str]]:
-    """[(device, description)] sorted COM1, COM2, ... COM10."""
+    """[(device, description)] sorted COM1, COM2, ... COM10 (or ttyUSB0, ttyUSB1, ... on Unix)."""
     try:
         from serial.tools import list_ports as lp
         ports = lp.comports()
@@ -40,7 +42,7 @@ def list_ports() -> list[tuple[str, str]]:
     def key(p):
         # Bluetooth serial links are almost never console cables: list them last
         bt = "bluetooth" in (p.description or "").lower()
-        m = re.match(r"([A-Za-z]+)(\d+)$", p.device)
+        m = re.match(r"(.*?)(\d+)$", os.path.basename(p.device))
         return (bt,) + ((m.group(1), int(m.group(2))) if m else (p.device, 0))
 
     return [(p.device, p.description if p.description and p.description != "n/a" else p.device)
@@ -149,10 +151,10 @@ class SerialSettings(QWidget):
         self.port = QComboBox()
         self.port.setEditable(True)
         self.port.setMinimumWidth(260)
-        self.port.lineEdit().setPlaceholderText("e.g. COM3")
+        self.port.lineEdit().setPlaceholderText(f"e.g. {serial_port_example()}")
         refresh = QPushButton()
         refresh.setIcon(line_icon("refresh", C["text"], 14))
-        refresh.setToolTip("Rescan COM ports (after plugging in a cable)")
+        refresh.setToolTip(f"Rescan {serial_port_word()}s (after plugging in a cable)")
         refresh.setFixedWidth(36)
         refresh.clicked.connect(lambda: self.fill_ports(self.port_name()))
         row = QHBoxLayout()
@@ -188,7 +190,7 @@ class SerialSettings(QWidget):
             line.addWidget(QLabel(lbl))
             line.addWidget(w)
         line.addStretch()
-        form.addRow("COM port:", row)
+        form.addRow(f"{serial_port_word().capitalize()}:", row)
         form.addRow("Speed (baud):", self.baud)
         form.addRow("Line:", line)
         form.addRow("Flow control:", self.flow)
@@ -246,7 +248,7 @@ class ConsoleConnectDialog(QDialog):
         lay.addWidget(self.save)
         lay.addWidget(self.name)
         if not self.settings.port.count():
-            note = QLabel("No COM ports found. Plug in the console cable, then click the rescan button.")
+            note = QLabel(f"No {serial_port_word()}s found. Plug in the console cable, then click the rescan button.")
             note.setObjectName("errorLabel")
             note.setWordWrap(True)
             lay.addWidget(note)
@@ -258,7 +260,7 @@ class ConsoleConnectDialog(QDialog):
 
     def _accept(self):
         if not self.settings.port_name():
-            QMessageBox.warning(self, "Console", "Choose a COM port.")
+            QMessageBox.warning(self, "Console", f"Choose a {serial_port_word()}.")
             return
         self.accept()
 
@@ -370,7 +372,7 @@ class SerialTab(QWidget):
         if any(dev == self.port for dev, _ in ports):
             return True
         if not ports:
-            self._on_closed(f"{self.port} not found and no COM ports are present. "
+            self._on_closed(f"{self.port} not found and no {serial_port_word()}s are present. "
                             f"Plug in the console cable and press Enter.")
             return False
         items = [f"{dev}  -  {desc}" for dev, desc in ports]

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
 
+from .platform_utils import IS_MAC, IS_WINDOWS, serial_port_word
 from .rdp import DEFAULT_RDP_OPTIONS
 from .serial_console import SerialSettings
 from .theme import C, app_logo, line_icon, password_strength, protocol_icon, set_variant
@@ -416,7 +417,7 @@ class HostDialog(QDialog):
         self.protocol = QComboBox()
         self.protocol.addItem(protocol_icon("ssh"), "SSH", "ssh")
         self.protocol.addItem(protocol_icon("rdp"), "RDP (Remote Desktop)", "rdp")
-        self.protocol.addItem(protocol_icon("serial"), "Console (serial / COM port)", "serial")
+        self.protocol.addItem(protocol_icon("serial"), f"Console (serial / {serial_port_word()})", "serial")
         self.protocol.setCurrentIndex(max(0, self.protocol.findData(self.host.get("protocol", "ssh"))))
         self.address = QLineEdit(self.host.get("host", ""))
         self.address.setPlaceholderText("hostname or IP")
@@ -455,6 +456,15 @@ class HostDialog(QDialog):
         self.open_in.addItem("Tab in RemoteVault", "tab")
         self.open_in.addItem("Separate Remote Desktop window", "window")
         self.open_in.setCurrentIndex(0 if r.get("open_in", "tab") == "tab" else 1)
+        if not IS_WINDOWS:
+            # tabs are drawn by FreeRDP (rdp_native.py); a separate window uses the FreeRDP
+            # client, or Windows App on a Mac
+            from . import rdp_native
+            self.open_in.setItemText(1, "Separate window (FreeRDP" + (" or Windows App)" if IS_MAC else ")"))
+            if not rdp_native.available():
+                self.open_in.setToolTip("RDP tabs need the FreeRDP tab helper, which isn't available: "
+                                        f"{rdp_native.unavailable_reason()}.\n"
+                                        "Until then RDP opens in a separate window.")
         self.screen_mode = QComboBox()
         self.screen_mode.addItem("Windowed", "windowed")
         self.screen_mode.addItem("Full screen", "fullscreen")
@@ -576,7 +586,7 @@ class HostDialog(QDialog):
         windowed = separate and self.screen_mode.currentData() == "windowed"
         for w in (self.screen_mode, self.multimon, self.smart):
             w.setEnabled(separate)
-            w.setToolTip("" if separate else "Only for 'Separate Remote Desktop window'. "
+            w.setToolTip("" if separate else "Only for a separate window. "
                                               "In a tab, use the tab's Full screen button.")
         self.w.setEnabled(windowed)
         self.h.setEnabled(windowed)
@@ -585,7 +595,7 @@ class HostDialog(QDialog):
         serial = self.protocol.currentData() == "serial"
         address = self.serial.port_name() if serial else self.address.text().strip()
         if not address:
-            QMessageBox.warning(self, "Missing host", "Choose a COM port." if serial
+            QMessageBox.warning(self, "Missing host", f"Choose a {serial_port_word()}." if serial
                                 else "Enter a hostname or IP address.")
             return
         h = self.host

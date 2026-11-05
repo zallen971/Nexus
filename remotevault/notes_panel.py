@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget, QLis
                                QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from .platform_utils import MONO_FALLBACKS, default_mono_font
 from .theme import C, line_icon, set_variant
 
 AUTOSAVE_MS = 800
@@ -39,7 +40,7 @@ def _display_title(note: dict) -> str:
 
 
 class NotesPanel(QWidget):
-    def __init__(self, vault, font_family: str = "Cascadia Mono", parent=None):
+    def __init__(self, vault, font_family: str | None = None, parent=None):
         super().__init__(parent)
         self.vault = vault
         self.current_id: str | None = None
@@ -99,9 +100,10 @@ class NotesPanel(QWidget):
         self.title.textEdited.connect(self._edited)
         self.body = QPlainTextEdit()
         self.body.setPlaceholderText("Write anything - commands, IPs, steps, reminders...")
+        font_family = font_family or default_mono_font()
         mono = QFont(font_family)
         mono.setStyleHint(QFont.Monospace)
-        mono.setFamilies([font_family, "Cascadia Mono", "Consolas", "Courier New"])
+        mono.setFamilies([font_family, default_mono_font()] + MONO_FALLBACKS)
         mono.setPointSize(10)
         self.body.setFont(mono)
         self.body.setTabStopDistance(4 * self.body.fontMetrics().horizontalAdvance(" "))

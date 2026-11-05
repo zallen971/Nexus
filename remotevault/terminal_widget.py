@@ -10,6 +10,11 @@ from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QKeySe
                            QPainter, QPen)
 from PySide6.QtWidgets import QMenu, QMessageBox, QWidget
 
+from .platform_utils import IS_MAC, MONO_FALLBACKS, default_mono_font
+
+# Modifier that means "Control" for the shell (the physical Control key on every OS)
+TERM_CTRL = Qt.MetaModifier if IS_MAC else Qt.ControlModifier
+
 # Private-mode bit layout used by pyte (mode << 5)
 MODE_APP_CURSOR = 1 << 5
 MODE_BRACKETED_PASTE = 2004 << 5
@@ -119,7 +124,7 @@ class TerminalWidget(QWidget):
     title_changed = Signal(str)
     key_when_inactive = Signal(object)  # QKeyEvent while no session is attached
 
-    def __init__(self, font_family="Cascadia Mono", font_size=11, scrollback=5000, parent=None):
+    def __init__(self, font_family=None, font_size=11, scrollback=5000, parent=None):
         super().__init__(parent)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
@@ -142,7 +147,7 @@ class TerminalWidget(QWidget):
         self._repaint_timer.setInterval(12)
         self._repaint_timer.timeout.connect(self.update)
 
-        self.set_font(font_family, font_size)
+        self.set_font(font_family or default_mono_font(), font_size)
 
     # ------------------------------------------------------------ fonts/size
     def set_font(self, family: str, size: int):
@@ -151,7 +156,7 @@ class TerminalWidget(QWidget):
         f.setFixedPitch(True)
         f.setPointSize(int(size))
         if not QFont(family).exactMatch():
-            f.setFamilies([family, "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Courier New"])
+            f.setFamilies([family, default_mono_font()] + MONO_FALLBACKS)
         self.font_normal = f
         self.font_bold = QFont(f)
         self.font_bold.setBold(True)
@@ -332,29 +337,43 @@ class TerminalWidget(QWidget):
 
     def event(self, e):
         # Let the terminal win over window shortcuts (Ctrl+L, Ctrl+K... belong to the shell).
-        # Ctrl+Shift+<key> and Ctrl+Tab stay available for app shortcuts.
+        # Windows/Linux: Ctrl+Shift+<key> and Ctrl+Tab stay available for app shortcuts.
+        # Mac: Cmd+<key> is for the app (and Cmd+C/V copy/paste); the Control key goes to the shell.
         if e.type() == QEvent.ShortcutOverride and self.active:
             mods = e.modifiers()
-            ctrl_shift = (mods & Qt.ControlModifier) and (mods & Qt.ShiftModifier)
-            ctrl_tab = (mods & Qt.ControlModifier) and e.key() in (Qt.Key_Tab, Qt.Key_Backtab)
-            if not ctrl_shift and not ctrl_tab:
-                e.accept()
-                return True
+            if IS_MAC:
+                cmd = bool(mods & Qt.ControlModifier)  # Qt reports Cmd as ControlModifier on macOS
+                if not cmd or e.key() in (Qt.Key_C, Qt.Key_V):
+                    e.accept()
+                    return True
+            else:
+                ctrl_shift = (mods & Qt.ControlModifier) and (mods & Qt.ShiftModifier)
+                ctrl_tab = (mods & Qt.ControlModifier) and e.key() in (Qt.Key_Tab, Qt.Key_Backtab)
+                if not ctrl_shift and not ctrl_tab:
+                    e.accept()
+                    return True
         return super().event(e)
 
     def keyPressEvent(self, e):
         key, mods = e.key(), e.modifiers()
-        ctrl = bool(mods & Qt.ControlModifier)
+        # On macOS Qt reports the Cmd key as ControlModifier and the physical Control key as
+        # MetaModifier, so the terminal's "Ctrl" is MetaModifier there.
+        ctrl = bool(mods & TERM_CTRL)
+        cmd = IS_MAC and bool(mods & Qt.ControlModifier)
         shift = bool(mods & Qt.ShiftModifier)
         alt = bool(mods & Qt.AltModifier)
 
-        # Local shortcuts
-        if ctrl and shift and key == Qt.Key_C:
+        # Local shortcuts: copy/paste
+        copy_combo = (cmd and key == Qt.Key_C) if IS_MAC else (ctrl and shift and key == Qt.Key_C)
+        paste_combo = (cmd and key == Qt.Key_V) if IS_MAC else (ctrl and shift and key == Qt.Key_V)
+        if copy_combo:
             self.copy_selection()
             return
-        if ctrl and shift and key == Qt.Key_V:
+        if paste_combo:
             self.paste()
             return
+        if cmd:
+            return  # other Cmd combos belong to the app, never type them into the shell
         if shift and key == Qt.Key_PageUp:
             self.scroll_by(self.screen.lines - 1)
             return
@@ -370,6 +389,11 @@ class TerminalWidget(QWidget):
         arrows = {Qt.Key_Up: "A", Qt.Key_Down: "B", Qt.Key_Right: "C", Qt.Key_Left: "D",
                   Qt.Key_Home: "H", Qt.Key_End: "F"}
         if key in arrows:
+            if IS_MAC and alt and not ctrl and not shift and key in (Qt.Key_Left, Qt.Key_Right):
+                # Option+Left/Right = word back/forward, like Terminal.app
+                self._send("\x1bb" if key == Qt.Key_Left else "\x1bf")
+                self._clear_selection()
+                return
             code = arrows[key]
             m = 1 + (1 if shift else 0) + (2 if alt else 0) + (4 if ctrl else 0)
             if m > 1:
@@ -412,7 +436,9 @@ class TerminalWidget(QWidget):
 
         text = e.text()
         if text:
-            self._send(("\x1b" if alt and not ctrl else "") + text)
+            # Option on a Mac types special characters, so only Windows/Linux Alt adds ESC (meta)
+            meta = alt and not ctrl and not IS_MAC
+            self._send(("\x1b" if meta else "") + text)
             self._clear_selection()
             return
         super().keyPressEvent(e)
@@ -488,10 +514,10 @@ class TerminalWidget(QWidget):
     def contextMenuEvent(self, e):
         m = QMenu(self)
         a_copy = m.addAction("Copy")
-        a_copy.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        a_copy.setShortcut(QKeySequence("Ctrl+C" if IS_MAC else "Ctrl+Shift+C"))
         a_copy.setEnabled(self._sel_range() is not None)
         a_paste = m.addAction("Paste")
-        a_paste.setShortcut(QKeySequence("Ctrl+Shift+V"))
+        a_paste.setShortcut(QKeySequence("Ctrl+V" if IS_MAC else "Ctrl+Shift+V"))
         a_paste.setEnabled(self.active)
         m.addSeparator()
         a_all = m.addAction("Select all")

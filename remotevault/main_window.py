@@ -15,10 +15,12 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
                                QTabWidget, QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import rdp
+from . import rdp, rdp_native
 from .dialogs import (AskCredentialsDialog, ChangePasswordDialog, CredentialsDialog, HostDialog,
                       SettingsDialog, UnlockDialog)
-from .local_shell import LocalTab, available_shells
+from .local_shell import TERMINAL_TOOLTIP, LocalTab, available_shells
+from .platform_utils import IS_MAC, IS_WINDOWS, open_file, rdp_log_path, serial_port_word, shortcut_label
+from .rdp_native import NativeRDPTab
 from .notes_panel import NotesPanel
 from .rdp_tab import RDPTab, ax_available
 from .serial_console import ConsoleConnectDialog, SerialTab, describe, serial_config
@@ -162,7 +164,8 @@ class SSHTab(QWidget):
             self.session.close()
 
 
-SESSION_TABS = (SSHTab, RDPTab, LocalTab, SerialTab)
+RDP_TABS = (RDPTab, NativeRDPTab)
+SESSION_TABS = (SSHTab, RDPTab, NativeRDPTab, LocalTab, SerialTab)
 
 
 # --------------------------------------------------------------- idle watcher
@@ -223,7 +226,7 @@ class MainWindow(QMainWindow):
         head.addStretch()
         add_btn = QPushButton()
         add_btn.setIcon(line_icon("plus", C["muted"], 16))
-        add_btn.setToolTip("New host (Ctrl+Shift+N)")
+        add_btn.setToolTip(shortcut_label("New host (Ctrl+Shift+N)"))
         add_btn.setFixedSize(28, 26)
         set_variant(add_btn, "ghost")
         add_btn.clicked.connect(self.new_host)
@@ -232,7 +235,7 @@ class MainWindow(QMainWindow):
 
         self.search = QLineEdit()
         self.search.setObjectName("searchBox")
-        self.search.setPlaceholderText("Search hosts   Ctrl+Shift+F")
+        self.search.setPlaceholderText(shortcut_label("Search hosts   Ctrl+Shift+F"))
         self.search.setClearButtonEnabled(True)
         self.search.addAction(line_icon("search", C["dim"], 16), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(self.refresh_tree)
@@ -297,7 +300,7 @@ class MainWindow(QMainWindow):
 
         split = QSplitter()
         split.setHandleWidth(1)
-        self.notes = NotesPanel(self.vault, self.vault.settings.get("font_family", "Cascadia Mono"))
+        self.notes = NotesPanel(self.vault, self.vault.settings.get("font_family"))
         self.notes.setObjectName("sidebar")
         self.notes.setAttribute(Qt.WA_StyledBackground, True)
         self.side = QTabWidget()
@@ -345,14 +348,14 @@ class MainWindow(QMainWindow):
             a.triggered.connect(slot)
             return a
 
-        add("plus", "New host", self.new_host, "Add a saved host (Ctrl+Shift+N)")
-        add("terminal", "Quick SSH", self.quick_connect, "Connect to user@host without saving (Ctrl+Shift+T)")
+        add("plus", "New host", self.new_host, shortcut_label("Add a saved host (Ctrl+Shift+N)"))
+        add("terminal", "Quick SSH", self.quick_connect, shortcut_label("Connect to user@host without saving (Ctrl+Shift+T)"))
         # Terminal: click opens the default shell, the arrow picks a specific one
         term_btn = QToolButton()
         term_btn.setText("Terminal")
         term_btn.setIcon(line_icon("prompt", C["text"]))
         term_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        term_btn.setToolTip("Open a local Command Prompt / PowerShell tab (Ctrl+Shift+E)")
+        term_btn.setToolTip(shortcut_label(f"{TERMINAL_TOOLTIP} (Ctrl+Shift+E)"))
         term_btn.setPopupMode(QToolButton.MenuButtonPopup)
         term_menu = QMenu(term_btn)
         for sh in available_shells():
@@ -360,13 +363,13 @@ class MainWindow(QMainWindow):
         term_btn.setMenu(term_menu)
         term_btn.clicked.connect(lambda: self.open_local_terminal())
         tb.addWidget(term_btn)
-        add("plug", "Console", self.console_connect, "Connect to a serial console / COM port (Ctrl+Shift+S)")
-        add("key", "Credentials", self.open_credentials, "Manage saved credentials (Ctrl+Shift+K)")
+        add("plug", "Console", self.console_connect, shortcut_label(f"Connect to a serial console / {serial_port_word()} (Ctrl+Shift+S)"))
+        add("key", "Credentials", self.open_credentials, shortcut_label("Manage saved credentials (Ctrl+Shift+K)"))
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
         add("gear", "Settings", self.open_settings, "Auto-lock, terminal font, scrollback")
-        add("lock", "Lock", self.lock, "Lock the vault now (Ctrl+Shift+L)")
+        add("lock", "Lock", self.lock, shortcut_label("Lock the vault now (Ctrl+Shift+L)"))
 
     def _build_welcome(self) -> QWidget:
         page = QWidget()
@@ -398,7 +401,7 @@ class MainWindow(QMainWindow):
         for i, (icon, color, head, desc, slot) in enumerate((
                 ("plus", C["accent"], "New host", "Save an SSH, RDP or console host", self.new_host),
                 ("terminal", C["ssh"], "Quick SSH", "Connect to user@host once", self.quick_connect),
-                ("plug", C["serial"], "Console", "Serial / COM port connection", self.console_connect),
+                ("plug", C["serial"], "Console", f"Serial / {serial_port_word()} connection", self.console_connect),
                 ("prompt", C["local"], "Terminal", "Command Prompt or PowerShell",
                  lambda: self.open_local_terminal()),
                 ("key", C["warn"], "Credentials", "Passwords and SSH keys", self.open_credentials),
@@ -417,8 +420,8 @@ class MainWindow(QMainWindow):
         wrap.addStretch()
         col.addLayout(wrap)
         col.addSpacing(18)
-        keys = QLabel("Ctrl+Shift+N  new host   ·   Ctrl+Shift+T  quick SSH   ·   Ctrl+Shift+S  console   ·   "
-                      "Ctrl+Shift+E  terminal   ·   Ctrl+Shift+L  lock")
+        keys = QLabel(shortcut_label("Ctrl+Shift+N  new host   ·   Ctrl+Shift+T  quick SSH   ·   Ctrl+Shift+S  console   ·   "
+                                     "Ctrl+Shift+E  terminal   ·   Ctrl+Shift+L  lock"))
         keys.setObjectName("hint")
         keys.setAlignment(Qt.AlignCenter)
         col.addWidget(keys)
@@ -477,11 +480,13 @@ class MainWindow(QMainWindow):
         act(s, "Reconnect", self._reconnect_current, "Ctrl+Shift+R")
         act(s, "Duplicate session", self._duplicate_current, "Ctrl+Shift+D")
         act(s, "Close tab", lambda: self.close_tab(self.tabs.currentIndex()), "Ctrl+Shift+W")
-        act(s, "Next tab", lambda: self._cycle_tab(1), "Ctrl+Tab")
-        act(s, "Previous tab", lambda: self._cycle_tab(-1), "Ctrl+Shift+Tab")
+        # Cmd+Tab is the Mac's app switcher, so tabs cycle with Cmd+Shift+] / [ there
+        act(s, "Next tab", lambda: self._cycle_tab(1), "Ctrl+Shift+]" if IS_MAC else "Ctrl+Tab")
+        act(s, "Previous tab", lambda: self._cycle_tab(-1), "Ctrl+Shift+[" if IS_MAC else "Ctrl+Shift+Tab")
 
         h = self.menuBar().addMenu("&Help")
         act(h, "Keyboard shortcuts", self._show_shortcuts)
+        act(h, "RDP log...", self._open_rdp_log)
         act(h, "About", lambda: QMessageBox.about(
             self, APP_NAME, f"<b>{APP_NAME}</b><br>SSH + RDP connection manager with an "
             f"encrypted credential vault.<br><br>Vault file:<br><small>{self.vault.path}</small>"))
@@ -492,13 +497,25 @@ class MainWindow(QMainWindow):
         self.addAction(focus_search)
 
     def _show_shortcuts(self):
+        L = shortcut_label
+        copy_paste = "Cmd+C / Cmd+V" if IS_MAC else "Ctrl+Shift+C / V"
+        tabs = "Cmd+Shift+] / [" if IS_MAC else "Ctrl+Tab / Ctrl+Shift+Tab"
         QMessageBox.information(self, "Shortcuts", (
-            "Ctrl+Shift+N\tNew host\nCtrl+Shift+T\tQuick SSH connect\nCtrl+Shift+S\tConsole connect\n"
-            "Ctrl+Shift+E\tLocal terminal\nCtrl+Shift+F\tSearch hosts\n"
-            "Ctrl+Shift+L\tLock vault\nCtrl+Shift+K\tCredentials\nCtrl+Shift+J\tNew note\n\n"
-            "In a terminal:\nCtrl+Shift+C / V\tCopy / paste\nRight-click\tMenu\n"
-            "Shift+PgUp/PgDn\tScroll back\nCtrl+Wheel\tFont size\n"
-            "Ctrl+Shift+R\tReconnect\nCtrl+Shift+D\tDuplicate session\nCtrl+Shift+W\tClose tab"))
+            f"{L('Ctrl+Shift+N')}\tNew host\n{L('Ctrl+Shift+T')}\tQuick SSH connect\n{L('Ctrl+Shift+S')}\tConsole connect\n"
+            f"{L('Ctrl+Shift+E')}\tLocal terminal\n{L('Ctrl+Shift+F')}\tSearch hosts\n"
+            f"{L('Ctrl+Shift+L')}\tLock vault\n{L('Ctrl+Shift+K')}\tCredentials\n{L('Ctrl+Shift+J')}\tNew note\n"
+            f"{tabs}\tNext / previous tab\n\n"
+            f"In a terminal:\n{copy_paste}\tCopy / paste\nRight-click\tMenu\n"
+            f"Shift+PgUp/PgDn\tScroll back\n{L('Ctrl')}+Wheel\tFont size\n"
+            f"{L('Ctrl+Shift+R')}\tReconnect\n{L('Ctrl+Shift+D')}\tDuplicate session\n{L('Ctrl+Shift+W')}\tClose tab"
+            + ("\n\nThe Control key goes to the shell (Control+C, Control+R...)." if IS_MAC else "")))
+
+    def _open_rdp_log(self):
+        p = rdp_log_path()
+        if not os.path.exists(p):
+            QMessageBox.information(self, "RDP log", "No RDP log yet. It's written by RDP tabs on macOS and Linux.")
+            return
+        open_file(p)
 
     # ------------------------------------------------------------------ tree
     def refresh_tree(self):
@@ -552,7 +569,7 @@ class MainWindow(QMainWindow):
             else:
                 parent.addChild(it)
         if total == 0:
-            self.empty.setText("No hosts yet.\n\nClick  +  or press Ctrl+Shift+N\nto add your first server.")
+            self.empty.setText(shortcut_label("No hosts yet.\n\nClick  +  or press Ctrl+Shift+N\nto add your first server."))
             self.tree_stack.setCurrentIndex(1)
         elif self.tree.topLevelItemCount() == 0:
             self.empty.setText(f"No hosts match \u201c{self.search.text().strip()}\u201d.")
@@ -724,23 +741,46 @@ class MainWindow(QMainWindow):
             return
         if h["protocol"] == "rdp":
             in_tab = (h.get("rdp") or {}).get("open_in", "tab") == "tab"
-            if in_tab and ax_available():
+            if in_tab and IS_WINDOWS and ax_available():
                 self._open_rdp_tab(h, creds)
+            elif in_tab and not IS_WINDOWS and rdp_native.available():
+                self._open_rdp_tab(h, creds, NativeRDPTab)
             else:
+                if in_tab and not IS_WINDOWS:
+                    self.statusBar().showMessage(
+                        f"RDP tabs unavailable: {rdp_native.unavailable_reason()}", 15_000)
                 self.launch_rdp_external(h, creds)
         else:
             self._open_ssh(h, creds)
 
     def launch_rdp_external(self, h, creds):
         try:
-            rdp.launch_rdp(h["host"], h["port"], creds["username"], creds["password"],
-                           creds["domain"], h.get("rdp"))
+            result = rdp.launch_rdp(h["host"], h["port"], creds["username"], creds["password"],
+                                    creds["domain"], h.get("rdp"))
             self.statusBar().showMessage(f"Launched Remote Desktop to {h['name']}", 6000)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "RDP", f"Could not start Remote Desktop:\n{e}")
+            return
+        if isinstance(result, str) and creds.get("password"):
+            self._offer_password_copy(h, creds["password"], app_name=result)
 
-    def _open_rdp_tab(self, h, creds):
-        tab = RDPTab(self, copy.deepcopy(h), creds)
+    def _offer_password_copy(self, h, password, app_name="Windows App"):
+        """Mac: Windows App can't receive the password, so offer it on the clipboard briefly."""
+        box = QMessageBox(QMessageBox.Information, "Remote Desktop",
+                          f"{h['name']} is opening in {app_name}.\n\n"
+                          "When it asks for the password, you can paste it. "
+                          "The clipboard is cleared again after 30 seconds.", parent=self)
+        copy_btn = box.addButton("Copy password", QMessageBox.AcceptRole)
+        box.addButton("Close", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is copy_btn:
+            cb = QApplication.clipboard()
+            cb.setText(password)
+            QTimer.singleShot(30_000, lambda: cb.text() == password and cb.clear())
+            self.statusBar().showMessage("Password copied - clipboard clears in 30 seconds", 30_000)
+
+    def _open_rdp_tab(self, h, creds, tab_class=RDPTab):
+        tab = tab_class(self, copy.deepcopy(h), creds)
         self._add_tab(tab, self.icon_rdp, h["name"])
         self.stack.setCurrentIndex(1)
         QTimer.singleShot(0, tab.connect_session)  # after layout so the desktop size is right
@@ -804,7 +844,7 @@ class MainWindow(QMainWindow):
         close.setObjectName("tabClose")
         close.setIcon(line_icon("close", C["muted"], 12))
         close.setIconSize(QSize(12, 12))
-        close.setToolTip("Close tab (Ctrl+Shift+W)")
+        close.setToolTip(shortcut_label("Close tab (Ctrl+Shift+W)"))
         close.setCursor(Qt.PointingHandCursor)
         close.clicked.connect(lambda: self.close_tab(self.tabs.indexOf(tab)))
         self.tabs.tabBar().setTabButton(idx, QTabBar.RightSide, close)
@@ -825,7 +865,7 @@ class MainWindow(QMainWindow):
         w = self.tabs.widget(idx)
         if isinstance(w, (SSHTab, LocalTab, SerialTab)):
             w.term.setFocus()
-        elif isinstance(w, RDPTab) and w.ax is not None:
+        elif isinstance(w, RDP_TABS) and w.ax is not None:
             w.ax.setFocus()
 
     def close_tab(self, idx):
@@ -851,12 +891,12 @@ class MainWindow(QMainWindow):
         w = self.tabs.currentWidget()
         if isinstance(w, SSHTab):
             self._open_ssh(w.host, dict(w.creds))
-        elif isinstance(w, RDPTab):
-            self._open_rdp_tab(w.host, dict(w.creds))
+        elif isinstance(w, RDP_TABS):
+            self._open_rdp_tab(w.host, dict(w.creds), type(w))
         elif isinstance(w, LocalTab):
             self.open_local_terminal(w.shell_key)
         elif isinstance(w, SerialTab):
-            self.statusBar().showMessage("A COM port can only be open in one tab at a time", 4000)
+            self.statusBar().showMessage(f"A {serial_port_word()} can only be open in one tab at a time", 4000)
 
     def _cycle_tab(self, d):
         n = self.tabs.count()
@@ -905,7 +945,7 @@ class MainWindow(QMainWindow):
                 w.reject()
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
-            if isinstance(t, RDPTab):
+            if isinstance(t, RDP_TABS):
                 t.leave_fullscreen()
             if isinstance(t, SESSION_TABS):
                 t.forget_secrets()
@@ -916,6 +956,7 @@ class MainWindow(QMainWindow):
             w = self.tabs.widget(i)
             if isinstance(w, SESSION_TABS):
                 w.close_session()
+        rdp_native.shutdown_all()
         rdp.cleanup_all()
 
     def closeEvent(self, e):

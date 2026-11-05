@@ -1,4 +1,8 @@
-"""Local terminal tab: Command Prompt / Windows PowerShell / PowerShell 7 via ConPTY."""
+"""Local terminal tab.
+
+Windows: Command Prompt / Windows PowerShell / PowerShell 7 on a ConPTY pseudo console.
+macOS and Linux: the user's login shell (zsh, bash, fish...) on a Unix pseudo-terminal.
+"""
 from __future__ import annotations
 
 import os
@@ -8,15 +12,28 @@ import threading
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from .conpty import PseudoConsoleProcess
+from .platform_utils import IS_MAC, IS_WINDOWS
 from .terminal_widget import TerminalWidget
 from .theme import C, line_icon
 
-DEFAULT_SHELL = "powershell"
+if IS_WINDOWS:
+    from .conpty import PseudoConsoleProcess
+else:
+    from .pty_process import PseudoConsoleProcess
+
+DEFAULT_SHELL = "powershell" if IS_WINDOWS else os.path.basename(os.environ.get("SHELL") or "") or "zsh"
+TERMINAL_TOOLTIP = ("Open a local Command Prompt / PowerShell tab" if IS_WINDOWS
+                    else "Open a local shell tab")
 
 
 def available_shells() -> list[dict]:
-    """Shells installed on this PC. System shells use full System32 paths (never PATH)."""
+    """Shells installed on this computer.
+
+    Windows: {"key", "label", "cmd"} with full System32 paths (never PATH).
+    macOS/Linux: {"key", "label", "argv"}: the login shell first, then other common shells.
+    """
+    if not IS_WINDOWS:
+        return _unix_shells()
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     sys32 = os.path.join(root, "System32")
     found = []
@@ -38,6 +55,30 @@ def available_shells() -> list[dict]:
     pwsh = pwsh or shutil.which("pwsh")
     if pwsh:
         found.append({"key": "pwsh", "label": "PowerShell 7", "cmd": f'"{pwsh}" -NoLogo'})
+    return found
+
+
+def _unix_shells() -> list[dict]:
+    found, seen = [], set()
+    candidates = [os.environ.get("SHELL") or ""] + ["zsh", "bash", "fish", "pwsh", "sh"]
+    for cand in candidates:
+        if not cand:
+            continue
+        path = cand if os.path.isabs(cand) else shutil.which(cand)
+        if not path or not os.path.isfile(path):
+            continue
+        key = os.path.basename(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        if key == "pwsh":
+            label, argv = "PowerShell 7", [path, "-NoLogo"]
+        else:
+            label = key
+            # macOS runs login shells in terminals (Terminal.app does too), which is what
+            # gives a Finder-launched app the user's normal PATH. Linux terminals don't.
+            argv = [path, "-l"] if IS_MAC and key in ("zsh", "bash", "fish", "sh") else [path]
+        found.append({"key": key, "label": label, "argv": argv})
     return found
 
 
@@ -83,7 +124,8 @@ class LocalSession(QObject):
     def _run(self):
         label = self.shell["label"]
         try:
-            pty = PseudoConsoleProcess(self.shell["cmd"], self.cols, self.rows, cwd=os.path.expanduser("~"))
+            command = self.shell["cmd"] if IS_WINDOWS else self.shell["argv"]
+            pty = PseudoConsoleProcess(command, self.cols, self.rows, cwd=os.path.expanduser("~"))
         except Exception as e:  # noqa: BLE001
             self.closed.emit(f"Could not start {label}: {e}")
             return
@@ -164,7 +206,8 @@ class LocalTab(QWidget):
     def connect_session(self):
         shell = next((s for s in self.shells if s["key"] == self.shell_key), None)
         if shell is None:
-            self.term.write_local("\x1b[31mNo shell found (cmd.exe / powershell.exe).\x1b[0m\n")
+            what = "cmd.exe / powershell.exe" if IS_WINDOWS else "zsh / bash / sh"
+            self.term.write_local(f"\x1b[31mNo shell found ({what}).\x1b[0m\n")
             return
         cols, rows = self.term.grid_size()
         sess = LocalSession(shell, cols, rows)

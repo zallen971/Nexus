@@ -7,16 +7,19 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from remotevault.dialogs import UnlockDialog
 from remotevault.main_window import APP_NAME, MainWindow
 from remotevault.theme import app_icon, apply_theme
-from remotevault.vault import InstanceLock, Vault, VaultError
+from remotevault.platform_utils import IS_LINUX
+from remotevault.vault import InstanceLock, Vault, VaultError, default_vault_path
 
 
 def main():
     ap = argparse.ArgumentParser(description=APP_NAME)
-    ap.add_argument("--vault", help="Path to vault file (default: %%APPDATA%%\\RemoteVault\\vault.rvault)")
+    ap.add_argument("--vault", help=f"Path to vault file (default: {default_vault_path()})")
     args, qt_args = ap.parse_known_args()
 
     app = QApplication([sys.argv[0]] + qt_args)
     app.setApplicationName(APP_NAME)
+    if IS_LINUX:
+        app.setDesktopFileName("remotevault")  # matches the .desktop file, so Wayland shows our icon
     app.setWindowIcon(app_icon())
     apply_theme(app)
 

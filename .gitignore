@@ -5,3 +5,7 @@ __pycache__/
 *.pyc
 *.rvault
 *.rvault.bak
+
+# built on macOS / Linux by build_native.sh
+remotevault/native/*.dylib
+remotevault/native/*.so

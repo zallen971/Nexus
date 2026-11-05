@@ -40,7 +40,7 @@ C = {
     "offline": "#6b7280",
 }
 
-UI_FONT_FAMILIES = ["Segoe UI Variable Text", "Segoe UI", "Inter", "Helvetica Neue", "Arial"]
+from .platform_utils import UI_FONT_FAMILIES  # noqa: E402  (system font per OS)
 
 
 def ui_font(point_size: float = 10, bold: bool = False) -> QFont:

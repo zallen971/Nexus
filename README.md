@@ -1,20 +1,48 @@
 # RemoteVault
 
-A personal SSH, RDP and serial-console connection manager for Windows, with local terminals and an encrypted credential vault.
+A personal SSH, RDP and serial-console connection manager for Windows, macOS and Linux, with local terminals and an encrypted credential vault.
 
 - **SSH** opens in tabs inside the app (xterm-256color terminal, scrollback, copy/paste, full-screen apps like vim/htop/less).
-- **RDP** also opens in tabs, using Windows' own Remote Desktop engine, so the sessions behave like normal Remote Desktop. Each host can be set to open in a separate Remote Desktop window instead.
+- **RDP** also opens in tabs. On Windows it uses Windows' own Remote Desktop engine; on macOS and Linux it uses **FreeRDP** (see below). Each host can be set to open in a separate window instead.
 - **Console** connections to switches, routers and firewalls over a COM port / USB console cable, in tabs.
-- **Local terminal** tabs running Command Prompt, Windows PowerShell or PowerShell 7. Flip a tab between shells with its **Shell** picker.
-- **Vault**: all hosts, passwords, and SSH keys are stored in one encrypted file, unlocked with a master password.
+- **Local terminal** tabs: Command Prompt, Windows PowerShell or PowerShell 7 on Windows; zsh, bash, fish or PowerShell on macOS and Linux. Flip a tab between shells with its **Shell** picker.
+- **Vault**: all hosts, passwords, and SSH keys are stored in one encrypted file, unlocked with a master password. The same vault file works on every OS.
 
-## Setup (one time)
+## Setup on Windows (one time)
 
 1. Install Python 3.11+ from python.org (tick **Add python.exe to PATH**).
 2. Double-click `setup.bat`.
 3. Double-click `run.bat` to start. On first launch you'll create your master password.
 
 Optional: `build.bat` builds `RemoteVault.exe`, installs it to `%LOCALAPPDATA%\Programs\RemoteVault`, and adds a Start Menu shortcut. To pin it, search RemoteVault in Start, right-click it and choose **Pin to taskbar**. Your vault is stored separately (in `%APPDATA%`), so rebuilding never touches your saved hosts.
+
+## Setup on a Mac (one time)
+
+1. Install Python 3.11+ (python.org installer, or `brew install python`).
+2. For RDP in tabs, install [Homebrew](https://brew.sh) and Apple's command line tools (`xcode-select --install`), then `brew install freerdp`. (Without FreeRDP, RDP opens in Microsoft's free **Windows App** from the Mac App Store instead.)
+3. In Terminal, `cd` into the RemoteVault folder and run `./build.sh`. This sets everything up the first time, builds the RDP tab helper and installs **RemoteVault.app** into Applications. To run from source instead: `./setup.sh` once, then `./run.sh`.
+4. Open RemoteVault from Launchpad or Spotlight. The first launch may need right-click > **Open** because the app isn't code-signed. To keep it in the Dock: right-click its Dock icon > Options > Keep in Dock.
+
+The installed app carries its own copy of FreeRDP, so it keeps working if Homebrew's changes. After `brew upgrade freerdp`, run `./build.sh` again (or `./build_native.sh` when running from source).
+
+## Setup on Linux (one time)
+
+1. Install Python 3.11+ with venv support (Debian/Ubuntu: `sudo apt install python3 python3-venv build-essential pkg-config`).
+2. Install FreeRDP 3: `sudo apt install freerdp3-x11 freerdp3-dev` (Fedora: `sudo dnf install freerdp freerdp-devel`). The `-x11` package gives the separate-window client; the `-dev` package lets `build_native.sh` build the RDP tab helper. Either one is optional.
+3. `./build.sh` builds and installs RemoteVault for your user (`~/.local/opt/RemoteVault`, a `remotevault` command in `~/.local/bin`, and an entry in the app menu). To run from source instead: `./setup.sh` once, then `./run.sh`.
+4. For serial consoles, your user needs access to the port: `sudo usermod -aG dialout $USER` (log out and in again).
+
+Linux support was written against FreeRDP's documented interfaces but has had less testing than Windows and macOS; please report anything odd.
+
+### Using the same vault on more than one computer
+
+Copy `vault.rvault` from one computer to the other (see **Vault file** below for the locations) and unlock it with the same master password. Hosts, credentials, SSH keys and notes all come across. The copies don't sync, so pick one as the main copy, or keep it in a synced folder and start the app with `--vault <path>`. Don't edit it on two machines at the same time. Terminal fonts that only exist on one OS fall back to a similar one on the other.
+
+### What's different on a Mac
+
+- Shortcuts use **Cmd** instead of Ctrl (Cmd+Shift+N new host, Cmd+Shift+L lock, and so on). Next/previous tab is Cmd+Shift+] / [.
+- In the terminal, **Cmd+C / Cmd+V** copy and paste, and the **Control** key goes to the shell (Control+C, Control+R...). Option+Left/Right jump by word.
+- In an RDP tab, **Cmd+C / V / X / A / Z...** are sent as **Ctrl+C / V / X...**, so copy and paste work the Mac way. Option is Alt. Use **Send keys** in the tab's toolbar for Ctrl+Alt+Del, the Windows key, Windows+R and Task Manager.
 
 ## Using it
 
@@ -23,7 +51,7 @@ Optional: `build.bat` builds `RemoteVault.exe`, installs it to `%LOCALAPPDATA%\P
 - **Notes** (Ctrl+Shift+J for a new note): the **Notes** tab in the left sidebar keeps a searchable list of notes with an editor underneath, so you can jot commands, IPs and steps while you work in SSH or RDP tabs. Notes save automatically as you type and are stored encrypted in the vault. The sidebar reopens on whichever tab you used last.
 - Double-click a host to connect. Type in the search box and press Enter to connect to the first match.
 - **Quick SSH** (Ctrl+Shift+T): `user@host:port` without saving a host.
-- **Console** (Ctrl+Shift+S): connect to a COM port without saving a host (or tick *Save as a console host*).
+- **Console** (Ctrl+Shift+S): connect to a serial port without saving a host (or tick *Save as a console host*).
 - **Terminal** (Ctrl+Shift+E): opens your default shell. Use the arrow next to the toolbar button to pick a specific shell.
 - If a host has no credential, you're asked at connect time and can save it.
 
@@ -36,11 +64,11 @@ Optional: `build.bat` builds `RemoteVault.exe`, installs it to `%LOCALAPPDATA%\P
 | Ctrl+Shift+R / D / W | Reconnect / duplicate / close tab |
 | Enter (after disconnect) | Reconnect |
 
-All app shortcuts use Ctrl+Shift so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...) go to the server.
+All app shortcuts use Ctrl+Shift (Cmd+Shift on a Mac) so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...) go to the server.
 
 ## Security design
 
-- **Vault file**: `%APPDATA%\RemoteVault\vault.rvault` (plus one `.bak` of the previous save). Use `run.bat --vault D:\path\file.rvault` to use another location. Saves never leave the vault file missing, even after a crash part-way through. If the vault file is ever missing but the `.bak` exists, RemoteVault offers to restore it.
+- **Vault file**: `%APPDATA%\RemoteVault\vault.rvault` on Windows, `~/Library/Application Support/RemoteVault/vault.rvault` on a Mac, `~/.config/RemoteVault/vault.rvault` on Linux (plus one `.bak` of the previous save). Use `run.bat --vault D:\path\file.rvault` (or `./run.sh --vault /path/file.rvault`) to use another location. Saves never leave the vault file missing, even after a crash part-way through. If the vault file is ever missing but the `.bak` exists, RemoteVault offers to restore it.
 - **One copy at a time**: only one copy of the app can open a given vault, so two copies can't overwrite each other's changes.
 - **Encryption**: AES-256-GCM. Key derived from the master password with scrypt (N=2^17, r=8, p=1, random salt). KDF settings are authenticated, so tampering is detected, and a vault whose KDF settings are outside the expected range is refused. A new random nonce is used on every save.
 - **Master password**: at least 12 characters, with a strength meter when you create or change it. If your current one is shorter, you'll get a reminder after unlocking.
@@ -48,9 +76,10 @@ All app shortcuts use Ctrl+Shift so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...
 - **SSH host keys** are verified. The first connection shows the fingerprint for you to confirm. If a key ever changes you get a prominent warning, and it defaults to Abort.
 - **SSH algorithms**: weak options (CBC ciphers, 3DES, SHA-1/MD5 MACs, SHA-1 key exchange, `ssh-rsa` signatures) are turned off. For old switches or appliances that can't connect without them, edit the host and tick **Allow legacy SSH algorithms**.
 - **SSH passwords** are dropped from memory once login finishes. The saved password is only sent automatically to a plain login prompt (`Password:`). Anything else, like one-time codes or "New password", is shown to you.
-- **RDP passwords**: in a tab, the password goes straight to the Remote Desktop control in memory, so nothing is written to disk. For hosts set to open in a separate window, the password goes to Windows Credential Manager (`TERMSRV/<host>`) for your logon session only. It's removed when that window closes or the app exits, and any credential you had already saved for that host is put back. In both cases it never appears on a command line or in an `.rdp` file. The Remote Desktop client is always started from `C:\Windows\System32`.
+- **RDP passwords**: in a tab, the password goes straight to the Remote Desktop control (Windows) or to FreeRDP (macOS, Linux) in memory, so nothing is written to disk. For hosts set to open in a separate window: on Windows the password goes to Windows Credential Manager (`TERMSRV/<host>`) for your logon session only, is removed when that window closes or the app exits, and any credential you had already saved for that host is put back; the Remote Desktop client is always started from `C:\Windows\System32`. On macOS and Linux the password is written to the FreeRDP client's standard input (`/from-stdin`), so it never appears on a command line, in an `.rdp` file or in the process list. Microsoft's Windows App on a Mac can't receive a password at all; RemoteVault offers to copy it to the clipboard and clears the clipboard after 30 seconds.
+- **RDP server certificates**: in a tab on macOS and Linux, the first connection to a server shows its certificate and asks whether to trust it; a changed certificate gets a warning that defaults to Cancel. Accepted certificates are remembered under `~/.config/RemoteVault/RemoteVault/`. Separate FreeRDP windows trust a server's certificate on first use and refuse to connect if it later changes (FreeRDP keeps them in `~/.config/freerdp/known_hosts2`).
 - **Pasting**: control characters are stripped from pasted text, so the clipboard can't smuggle in hidden key sequences. Any paste that would run straight away (multiple lines, or a line ending in Enter) asks for confirmation.
-- **Builds**: dependency versions are pinned in `requirements.txt`. The exe is built without UPX compression, which often trips antivirus. To code-sign it, set `SIGN_CERT_THUMBPRINT` before running `build.bat`.
+- **Builds**: dependency versions are pinned in `requirements.txt`. Executables are built without UPX compression, which often trips antivirus. To code-sign the Windows exe, set `SIGN_CERT_THUMBPRINT` before running `build.bat`. The Mac and Linux builds are not signed.
 
 **Limits to know about:**
 - While the vault is unlocked, decrypted secrets are held in the app's memory. Python can't reliably wipe that memory.
@@ -59,26 +88,33 @@ All app shortcuts use Ctrl+Shift so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...
 
 ## Local terminals
 
-- Uses Windows' built-in pseudo console (ConPTY, Windows 10 1809 or newer). No extra software is needed.
-- The **Shell** picker at the top of the tab switches between Command Prompt, Windows PowerShell and PowerShell 7 (if installed). Switching closes the current shell in that tab. The last shell you picked becomes the default.
+- Windows uses the built-in pseudo console (ConPTY, Windows 10 1809 or newer). macOS and Linux use a normal pseudo-terminal; on a Mac the shell is a login shell, like Terminal.app, so your usual PATH and profile apply. No extra software is needed on any OS.
+- The **Shell** picker at the top of the tab switches between the shells found on the computer: Command Prompt, Windows PowerShell and PowerShell 7 on Windows; your login shell, then zsh, bash, fish and PowerShell if installed, elsewhere. Switching closes the current shell in that tab. The last shell you picked becomes the default.
 - Shells start in your user folder. If a shell exits, press Enter (or **Restart**) for a new one.
 - Shells run as you, with your normal permissions. Locking the vault hides the window but doesn't stop running shells.
 
 ## Console connections
 
-- Add a saved console with **New host** and protocol **Console (serial / COM port)**: pick the COM port, speed and line settings (most network gear uses **9600 8N1**, no flow control). Console hosts go in a **Console** group by default.
-- USB console cables often get a different COM number when plugged into another USB port. If the saved port isn't there, RemoteVault asks which port to use and remembers it.
+- Add a saved console with **New host** and protocol **Console (serial / COM port)**: pick the port, speed and line settings (most network gear uses **9600 8N1**, no flow control). Console hosts go in a **Console** group by default. Ports are `COM3` and so on on Windows, `/dev/cu.usbserial-...` on a Mac and `/dev/ttyUSB0` on Linux.
+- USB console cables often get a different port name when plugged into another USB port. If the saved port isn't there, RemoteVault asks which port to use and remembers it.
 - In the tab: change **Baud** on the fly, **Send break** for ROMMON / password recovery, and, if the host has a saved credential, **Type username** / **Type password** to send it to the login prompt.
-- A COM port can only be open in one place at a time. If PuTTY or a vendor tool has the port, close it first.
+- A serial port can only be open in one place at a time. If PuTTY, screen or a vendor tool has the port, close it first.
 
 ## RDP tabs
 
+On Windows, tabs host Microsoft's own Remote Desktop control. On macOS and Linux they are drawn by FreeRDP through a small helper library (`remotevault/native/rvrdp.c`, built by `build_native.sh`); if the helper isn't built, RDP opens in a separate window and the status bar says why. The notes below apply to both unless stated.
+
 - The remote desktop resizes to fit the tab. On high-DPI screens like a Surface, it starts scaled and switches to sharp, native resolution a moment after you log in. That needs Windows 8.1 / Server 2012 R2 or newer on the remote side; older servers stay scaled.
 - **Full screen** button: the normal Remote Desktop bar appears at the top of the screen so you can return to the tab.
-- When you click inside a session, the keyboard goes to the remote PC. Use the mouse to switch tabs. Ctrl+Alt+End sends Ctrl+Alt+Del to the remote PC.
-- To use the classic separate window for a host, Edit the host and set **RDP options > Open in > Separate Remote Desktop window**.
+- When you click inside a session, the keyboard goes to the remote PC. Use the mouse to switch tabs. On Windows, Ctrl+Alt+End sends Ctrl+Alt+Del to the remote PC; on macOS and Linux use the tab's **Send keys** menu.
+- To use a separate window for a host, Edit the host and set **RDP options > Open in** to the separate-window option. On Windows that is the classic Remote Desktop window; on macOS and Linux it is the FreeRDP client (`sdl-freerdp` on a Mac, `xfreerdp` on Linux, found on your PATH), or Microsoft's Windows App on a Mac without FreeRDP. Set `REMOTEVAULT_FREERDP=/path/to/client` to use a specific client.
 - Tabs always open inside the app. **Display**, **Use all monitors** and **Smart sizing** only apply to separate windows. In a tab, use the **Full screen** button: the session switches to your monitor's resolution, and fits the tab again when you return.
-- If the embedded control can't load, RemoteVault opens a separate Remote Desktop window automatically.
+- FreeRDP tabs: **Share clipboard** copies text both ways (not files or images). **Share local drives** shares your home folder as a drive named "Home". Printer sharing isn't available in FreeRDP tabs. The RDP log (Help menu) records connection events for troubleshooting; it never contains passwords.
+- If the embedded control can't load, RemoteVault opens a separate window automatically.
+
+## Developing on another OS
+
+The code is one package for all three platforms. Windows-only parts (ConPTY, the ActiveX control, Credential Manager) are guarded by platform checks, and their counterparts live in `pty_process.py`, `rdp_native.py` and the FreeRDP functions in `rdp.py`. `platform_utils.py` holds the small differences: data folder, default fonts, shortcut labels.
 
 ## Supported SSH keys
 
@@ -87,14 +123,24 @@ OpenSSH or PEM private keys: Ed25519, ECDSA, RSA. PuTTY `.ppk` keys first need c
 ## Project layout
 
 ```
-main.py                      entry point, dark theme
+main.py                      entry point
+remotevault/platform_utils.py  OS differences: data folder, fonts, shortcut labels
 remotevault/vault.py         encrypted vault (hosts, credentials, known host keys, settings)
 remotevault/ssh_session.py   paramiko session on a background thread
 remotevault/terminal_widget.py  pyte-based terminal emulator widget
-remotevault/rdp.py           separate-window RDP: .rdp file + Credential Manager handoff to mstsc
-remotevault/rdp_tab.py       embedded RDP tab (Microsoft RDP ActiveX control)
+remotevault/conpty.py        Windows pseudo console for local terminals
+remotevault/pty_process.py   macOS / Linux pseudo-terminal for local terminals
+remotevault/local_shell.py   local terminal tab and shell discovery
+remotevault/serial_console.py  serial console tab and settings
+remotevault/rdp.py           separate-window RDP: mstsc + Credential Manager (Windows), FreeRDP client or Windows App (macOS, Linux)
+remotevault/rdp_tab.py       embedded RDP tab on Windows (Microsoft RDP ActiveX control)
+remotevault/rdp_native.py    embedded RDP tab on macOS / Linux (FreeRDP via remotevault/native/rvrdp.c)
 remotevault/dialogs.py       unlock, host editor, credentials, settings
+remotevault/notes_panel.py   notes sidebar
+remotevault/theme.py         shared dark theme and icons
 remotevault/main_window.py   host tree, tabs, auto-lock
+setup.bat / run.bat / build.bat   Windows scripts;  setup.sh / run.sh / build.sh / build_native.sh  macOS and Linux
+RemoteVault.spec             PyInstaller build for all three OSes
 ```
 
 ## Ideas for later

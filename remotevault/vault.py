@@ -24,6 +24,8 @@ import tempfile
 import time
 import uuid
 
+from .platform_utils import app_data_dir, default_mono_font
+
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -44,7 +46,7 @@ MIN_SALT_LEN = 16
 
 DEFAULT_SETTINGS = {
     "auto_lock_minutes": 15,
-    "font_family": "Cascadia Mono",
+    "font_family": default_mono_font(),
     "font_size": 11,
     "scrollback_lines": 5000,
 }
@@ -59,8 +61,7 @@ class WrongPassword(VaultError):
 
 
 def default_vault_path() -> str:
-    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "RemoteVault", "vault.rvault")
+    return os.path.join(app_data_dir(), "vault.rvault")
 
 
 def new_id() -> str:
