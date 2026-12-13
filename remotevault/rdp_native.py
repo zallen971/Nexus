@@ -488,10 +488,10 @@ class RDPView(QWidget):
             mods = e.modifiers()
             if IS_MAC:
                 # keys without Cmd belong to the remote PC; Cmd combinations stay with
-                # RemoteVault's shortcuts first, and are sent as Ctrl+key if no shortcut uses them
+                # Nexus's shortcuts first, and are sent as Ctrl+key if no shortcut uses them
                 app_key = bool(mods & Qt.ControlModifier)
             else:
-                # everything goes to the remote PC except Ctrl+Shift+<key> (RemoteVault's shortcuts)
+                # everything goes to the remote PC except Ctrl+Shift+<key> (Nexus's shortcuts)
                 app_key = bool(mods & Qt.ControlModifier) and bool(mods & Qt.ShiftModifier)
             if not app_key:
                 e.accept()

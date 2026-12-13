@@ -84,7 +84,7 @@ class UnlockDialog(QDialog):
         super().__init__(parent)
         self.vault = vault
         self.creating = not vault.exists()
-        self.setWindowTitle("RemoteVault - " + ("Create vault" if self.creating else "Unlock"))
+        self.setWindowTitle("Nexus - " + ("Create vault" if self.creating else "Unlock"))
         self.setFixedWidth(420)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(36, 32, 36, 26)
@@ -102,7 +102,7 @@ class UnlockDialog(QDialog):
         lay.addWidget(title)
         sub = QLabel("Choose a master password. It encrypts every saved host and credential, "
                      "and it can't be recovered if you forget it."
-                     if self.creating else "Enter your master password to unlock RemoteVault.")
+                     if self.creating else "Enter your master password to unlock Nexus.")
         sub.setObjectName("muted")
         sub.setWordWrap(True)
         sub.setAlignment(Qt.AlignCenter)
@@ -453,7 +453,7 @@ class HostDialog(QDialog):
         rf = QFormLayout(self.rdp_box)
         r = dict(DEFAULT_RDP_OPTIONS, **self.host.get("rdp", {}))
         self.open_in = QComboBox()
-        self.open_in.addItem("Tab in RemoteVault", "tab")
+        self.open_in.addItem("Tab in Nexus", "tab")
         self.open_in.addItem("Separate Remote Desktop window", "window")
         self.open_in.setCurrentIndex(0 if r.get("open_in", "tab") == "tab" else 1)
         if not IS_WINDOWS:

@@ -1,12 +1,13 @@
 """Visual theme: color tokens, global stylesheet, and painted vector icons.
 
 Everything visual that is shared between windows lives here so the app has one
-consistent look. Icons are drawn with QPainter at 2x for crisp high-DPI output,
-so no image files need to be bundled.
+consistent look. Icons are drawn with QPainter at 2x for crisp high-DPI output.
+The one bundled image is the app logo (assets/app_icon.png).
 """
 from __future__ import annotations
 
 import math
+import os
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
@@ -391,8 +392,24 @@ def protocol_icon(protocol: str, state: str | None = None, size: int = 20) -> QI
     return QIcon(pm)
 
 
+LOGO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app_icon.png")
+_logo_source: QPixmap | None = None
+
+
 def app_logo(size: int = 32) -> QPixmap:
-    """Gradient tile with a keyhole: the RemoteVault mark."""
+    """The Nexus logo at size x size (logical pixels), sharp on high-DPI screens."""
+    global _logo_source
+    if _logo_source is None:
+        _logo_source = QPixmap(LOGO_FILE)
+    if _logo_source.isNull():
+        return _fallback_logo(size)
+    pm = _logo_source.scaled(size * SCALE, size * SCALE, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    pm.setDevicePixelRatio(SCALE)
+    return pm
+
+
+def _fallback_logo(size: int) -> QPixmap:
+    """Painted gradient tile with a keyhole, used only if the logo image is missing."""
     pm, p = _canvas(size)
     g = QLinearGradient(0, 0, size, size)
     g.setColorAt(0, QColor(C["brand"]))
@@ -415,9 +432,11 @@ def app_logo(size: int = 32) -> QPixmap:
 
 
 def app_icon() -> QIcon:
+    if os.path.isfile(LOGO_FILE):
+        return QIcon(LOGO_FILE)
     icon = QIcon()
     for s in (16, 24, 32, 48, 64, 128, 256):
-        icon.addPixmap(app_logo(s))
+        icon.addPixmap(_fallback_logo(s))
     return icon
 
 

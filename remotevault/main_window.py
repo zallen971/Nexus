@@ -29,7 +29,7 @@ from .terminal_widget import TerminalWidget
 from .theme import C, app_icon, app_logo, line_icon, protocol_icon, set_variant
 from .vault import Vault, new_id
 
-APP_NAME = "RemoteVault"
+APP_NAME = "Nexus"
 
 
 SECRET_FIELDS = ("password", "private_key", "key_passphrase")
@@ -384,7 +384,7 @@ class MainWindow(QMainWindow):
         logo.setAlignment(Qt.AlignCenter)
         col.addWidget(logo)
         col.addSpacing(6)
-        title = QLabel("RemoteVault")
+        title = QLabel(APP_NAME)
         title.setObjectName("welcomeTitle")
         title.setAlignment(Qt.AlignCenter)
         col.addWidget(title)

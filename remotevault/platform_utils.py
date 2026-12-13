@@ -14,9 +14,13 @@ IS_FROZEN = bool(getattr(sys, "frozen", False))  # running from a PyInstaller bu
 def app_data_dir() -> str:
     """Where the vault, its backup and the RDP log live.
 
-    Windows: %APPDATA%\\RemoteVault
-    macOS:   ~/Library/Application Support/RemoteVault
-    Linux:   $XDG_CONFIG_HOME/RemoteVault (usually ~/.config/RemoteVault)
+    Windows: %APPDATA%\\Nexus
+    macOS:   ~/Library/Application Support/Nexus
+    Linux:   $XDG_CONFIG_HOME/Nexus (usually ~/.config/Nexus)
+
+    The app was called RemoteVault before. If a vault is still in an older RemoteVault
+    folder (and there isn't one in the Nexus folder), that folder keeps being used, so
+    an existing vault opens as before.
     """
     home = os.path.expanduser("~")
     if IS_WINDOWS:
@@ -25,13 +29,16 @@ def app_data_dir() -> str:
         base = os.path.join(home, "Library", "Application Support")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
-    path = os.path.join(base, "RemoteVault")
+    path = os.path.join(base, "Nexus")
+    if os.path.isfile(os.path.join(path, "vault.rvault")):
+        return path
+    legacy = [os.path.join(base, "RemoteVault")]
     if IS_MAC:
-        # earlier macOS builds kept the vault under ~/.config; keep using it if that's where it is
-        legacy = os.path.join(home, ".config", "RemoteVault")
-        if os.path.isfile(os.path.join(legacy, "vault.rvault")) and \
-                not os.path.isfile(os.path.join(path, "vault.rvault")):
-            return legacy
+        # earlier macOS builds kept the vault under ~/.config
+        legacy.append(os.path.join(home, ".config", "RemoteVault"))
+    for old in legacy:
+        if os.path.isfile(os.path.join(old, "vault.rvault")):
+            return old
     return path
 
 

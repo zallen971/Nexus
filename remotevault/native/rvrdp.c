@@ -1,5 +1,5 @@
 /*
- * rvrdp - a small wrapper around the FreeRDP 3 client library so RemoteVault can show an
+ * rvrdp - a small wrapper around the FreeRDP 3 client library so Nexus can show an
  * RDP session inside a Qt tab on macOS and Linux. Python loads it with ctypes (see
  * rdp_native.py).
  *
@@ -514,7 +514,7 @@ static void rv_post_disconnect(freerdp* instance)
 static BOOL rv_authenticate(freerdp* instance, char** username, char** password, char** domain,
                             rdp_auth_reason reason)
 {
-	/* RemoteVault always supplies the credentials up front; never prompt on a console */
+	/* Nexus always supplies the credentials up front; never prompt on a console */
 	WINPR_UNUSED(instance);
 	WINPR_UNUSED(reason);
 	char** fields[] = { username, password, domain };
@@ -645,7 +645,8 @@ RV_EXPORT rv_session* rv_new(const rv_callbacks* cb)
 	static BOOL details_set = FALSE;
 	if (!details_set)
 	{
-		/* keeps RemoteVault's remembered server certificates apart from other FreeRDP apps */
+		/* keeps the app's remembered server certificates apart from other FreeRDP apps. The name
+		   predates the rename to Nexus; it stays so certificates already accepted are kept. */
 		(void)freerdp_setApplicationDetails("RemoteVault", "RemoteVault", -1);
 		details_set = TRUE;
 	}

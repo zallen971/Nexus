@@ -7,5 +7,5 @@ call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip
 pip install -r requirements.txt || (pause & exit /b 1)
 echo.
-echo Setup complete. Run run.bat to start RemoteVault.
+echo Setup complete. Run run.bat to start Nexus.
 pause

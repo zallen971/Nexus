@@ -4,7 +4,7 @@
 #   macOS:  brew install freerdp
 #   Debian/Ubuntu: sudo apt install freerdp3-dev   (or libfreerdp-client3-dev / libfreerdp-dev on older releases)
 #   Fedora: sudo dnf install freerdp-devel
-# Without it RemoteVault still works; RDP then opens in a separate FreeRDP window (or
+# Without it Nexus still works; RDP then opens in a separate FreeRDP window (or
 # Microsoft's Windows App on a Mac).
 set -e
 cd "$(dirname "$0")"

@@ -303,7 +303,7 @@ class RDPTab(QWidget):
         ax_set(ax, "DesktopWidth", int(w))
         ax_set(ax, "DesktopHeight", int(hgt))
         ax_set(ax, "ColorDepth", 32)
-        ax_set(ax, "FullScreenTitle", f"{h['name']} - RemoteVault")
+        ax_set(ax, "FullScreenTitle", f"{h['name']} - Nexus")
 
         adv = self._advanced()
         if adv is not None:

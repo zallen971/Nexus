@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller spec for Windows (single RemoteVault.exe), macOS (RemoteVault.app) and Linux
-# (dist/RemoteVault/ folder). Used by build.bat and build.sh.
+# PyInstaller spec for Windows (single Nexus.exe), macOS (Nexus.app) and Linux
+# (dist/Nexus/ folder). Used by build.bat and build.sh.
 import os
 import sys
 
@@ -26,7 +26,7 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=binaries,
-    datas=[],
+    datas=[(os.path.join("remotevault", "assets", "app_icon.png"), os.path.join("remotevault", "assets"))],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -38,7 +38,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 
 common = dict(
-    name="RemoteVault",
+    name="Nexus",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -56,16 +56,16 @@ if is_win:
     exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], runtime_tmpdir=None, upx_exclude=[], **common)
 else:
     exe = EXE(pyz, a.scripts, [], exclude_binaries=True, **common)
-    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, upx_exclude=[], name="RemoteVault")
+    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, upx_exclude=[], name="Nexus")
     if is_mac:
         app = BUNDLE(
             coll,
-            name="RemoteVault.app",
+            name="Nexus.app",
             icon="icon.icns",
-            bundle_identifier="com.remotevault.app",
+            bundle_identifier="com.nexus.app",
             info_plist={
-                "CFBundleName": "RemoteVault",
-                "CFBundleDisplayName": "RemoteVault",
+                "CFBundleName": "Nexus",
+                "CFBundleDisplayName": "Nexus",
                 "CFBundleShortVersionString": "1.0.0",
                 "NSHighResolutionCapable": True,
                 "LSMinimumSystemVersion": "12.0",

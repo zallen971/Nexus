@@ -174,7 +174,7 @@ class Vault:
         except (OSError, ValueError) as e:
             raise VaultError(f"Could not read vault: {e}") from e
         if blob.get("format") != FORMAT:
-            raise VaultError("Not a RemoteVault file.")
+            raise VaultError("Not a Nexus vault file.")
         if blob.get("version") != VERSION:
             raise VaultError(f"Unsupported vault version {blob.get('version')}.")
         header = {k: blob[k] for k in ("format", "version", "kdf", "cipher")}
@@ -358,7 +358,7 @@ class Vault:
         return [h for h in self.hosts if h.get("credential_id") == cred_id]
 
     # ----------------------------------------------------------------- notes
-    # Same format as earlier RemoteVault builds: {id, title, body, created, updated}
+    # Same format as earlier builds: {id, title, body, created, updated}
     # with Unix timestamps, so notes written by those builds show up unchanged.
     @property
     def notes(self) -> list[dict]:

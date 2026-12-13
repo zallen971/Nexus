@@ -1,4 +1,4 @@
-"""RemoteVault - SSH + RDP connection manager with an encrypted credential vault."""
+"""Nexus - SSH + RDP connection manager with an encrypted credential vault."""
 import argparse
 import sys
 
@@ -19,7 +19,7 @@ def main():
     app = QApplication([sys.argv[0]] + qt_args)
     app.setApplicationName(APP_NAME)
     if IS_LINUX:
-        app.setDesktopFileName("remotevault")  # matches the .desktop file, so Wayland shows our icon
+        app.setDesktopFileName("nexus")  # matches the .desktop file, so Wayland shows our icon
     app.setWindowIcon(app_icon())
     apply_theme(app)
 
@@ -27,7 +27,7 @@ def main():
     instance = InstanceLock(vault.path)
     if not instance.acquire():
         QMessageBox.warning(None, APP_NAME,
-                            "RemoteVault is already open with this vault.\n\n"
+                            "Nexus is already open with this vault.\n\n"
                             "Use the window that's already running (it may be locked or minimized).")
         return 1
     try:

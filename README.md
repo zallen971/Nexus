@@ -1,4 +1,4 @@
-# RemoteVault
+# Nexus
 
 A personal SSH, RDP and serial-console connection manager for Windows, macOS and Linux, with local terminals and an encrypted credential vault.
 
@@ -14,14 +14,14 @@ A personal SSH, RDP and serial-console connection manager for Windows, macOS and
 2. Double-click `setup.bat`.
 3. Double-click `run.bat` to start. On first launch you'll create your master password.
 
-Optional: `build.bat` builds `RemoteVault.exe`, installs it to `%LOCALAPPDATA%\Programs\RemoteVault`, and adds a Start Menu shortcut. To pin it, search RemoteVault in Start, right-click it and choose **Pin to taskbar**. Your vault is stored separately (in `%APPDATA%`), so rebuilding never touches your saved hosts.
+Optional: `build.bat` builds `Nexus.exe`, installs it to `%LOCALAPPDATA%\Programs\Nexus`, and adds a Start Menu shortcut. To pin it, search Nexus in Start, right-click it and choose **Pin to taskbar**. Your vault is stored separately (in `%APPDATA%`), so rebuilding never touches your saved hosts.
 
 ## Setup on a Mac (one time)
 
 1. Install Python 3.11+ (python.org installer, or `brew install python`).
 2. For RDP in tabs, install [Homebrew](https://brew.sh) and Apple's command line tools (`xcode-select --install`), then `brew install freerdp`. (Without FreeRDP, RDP opens in Microsoft's free **Windows App** from the Mac App Store instead.)
-3. In Terminal, `cd` into the RemoteVault folder and run `./build.sh`. This sets everything up the first time, builds the RDP tab helper and installs **RemoteVault.app** into Applications. To run from source instead: `./setup.sh` once, then `./run.sh`.
-4. Open RemoteVault from Launchpad or Spotlight. The first launch may need right-click > **Open** because the app isn't code-signed. To keep it in the Dock: right-click its Dock icon > Options > Keep in Dock.
+3. In Terminal, `cd` into the project folder and run `./build.sh`. This sets everything up the first time, builds the RDP tab helper and installs **Nexus.app** into Applications. To run from source instead: `./setup.sh` once, then `./run.sh`.
+4. Open Nexus from Launchpad or Spotlight. The first launch may need right-click > **Open** because the app isn't code-signed. To keep it in the Dock: right-click its Dock icon > Options > Keep in Dock.
 
 The installed app carries its own copy of FreeRDP, so it keeps working if Homebrew's changes. After `brew upgrade freerdp`, run `./build.sh` again (or `./build_native.sh` when running from source).
 
@@ -29,7 +29,7 @@ The installed app carries its own copy of FreeRDP, so it keeps working if Homebr
 
 1. Install Python 3.11+ with venv support (Debian/Ubuntu: `sudo apt install python3 python3-venv build-essential pkg-config`).
 2. Install FreeRDP 3: `sudo apt install freerdp3-x11 freerdp3-dev` (Fedora: `sudo dnf install freerdp freerdp-devel`). The `-x11` package gives the separate-window client; the `-dev` package lets `build_native.sh` build the RDP tab helper. Either one is optional.
-3. `./build.sh` builds and installs RemoteVault for your user (`~/.local/opt/RemoteVault`, a `remotevault` command in `~/.local/bin`, and an entry in the app menu). To run from source instead: `./setup.sh` once, then `./run.sh`.
+3. `./build.sh` builds and installs Nexus for your user (`~/.local/opt/Nexus`, a `nexus` command in `~/.local/bin`, and an entry in the app menu). To run from source instead: `./setup.sh` once, then `./run.sh`.
 4. For serial consoles, your user needs access to the port: `sudo usermod -aG dialout $USER` (log out and in again).
 
 Linux support was written against FreeRDP's documented interfaces but has had less testing than Windows and macOS; please report anything odd.
@@ -68,17 +68,17 @@ All app shortcuts use Ctrl+Shift (Cmd+Shift on a Mac) so normal shell keys (Ctrl
 
 ## Security design
 
-- **Vault file**: `%APPDATA%\RemoteVault\vault.rvault` on Windows, `~/Library/Application Support/RemoteVault/vault.rvault` on a Mac, `~/.config/RemoteVault/vault.rvault` on Linux (plus one `.bak` of the previous save). Use `run.bat --vault D:\path\file.rvault` (or `./run.sh --vault /path/file.rvault`) to use another location. Saves never leave the vault file missing, even after a crash part-way through. If the vault file is ever missing but the `.bak` exists, RemoteVault offers to restore it.
+- **Vault file**: `%APPDATA%\Nexus\vault.rvault` on Windows, `~/Library/Application Support/Nexus/vault.rvault` on a Mac, `~/.config/Nexus/vault.rvault` on Linux (plus one `.bak` of the previous save). Nexus was called RemoteVault before: if your vault is still in a `RemoteVault` folder in the same place, it keeps opening from there, and nothing needs moving. Help > About shows the vault file in use. Use `run.bat --vault D:\path\file.rvault` (or `./run.sh --vault /path/file.rvault`) to use another location. Saves never leave the vault file missing, even after a crash part-way through. If the vault file is ever missing but the `.bak` exists, Nexus offers to restore it.
 - **One copy at a time**: only one copy of the app can open a given vault, so two copies can't overwrite each other's changes.
 - **Encryption**: AES-256-GCM. Key derived from the master password with scrypt (N=2^17, r=8, p=1, random salt). KDF settings are authenticated, so tampering is detected, and a vault whose KDF settings are outside the expected range is refused. A new random nonce is used on every save.
 - **Master password**: at least 12 characters, with a strength meter when you create or change it. If your current one is shorter, you'll get a reminder after unlocking.
 - **Auto-lock**: after 15 minutes idle by default. Change the time or turn it off in **Settings > Security**. Lock now with Ctrl+Shift+L. Locking closes any open dialogs (so no password stays on screen), takes RDP tabs out of full screen, and clears saved passwords from open tabs. Open sessions stay connected while locked. Reconnecting a tab afterwards fetches its credential from the vault again, or asks you if the host has none saved.
-- **Stay signed in on this computer** (Settings > Security, off by default): RemoteVault opens without asking for the master password. Only the vault key is saved (never the master password), in the OS's per-user secret store: Windows DPAPI (encrypted to your Windows account), the macOS Keychain, or the Linux desktop keyring (needs `secret-tool`). Anyone who can use the computer as you can then open the vault, so only turn this on for a computer that's yours and protected by its own sign-in. Locking still asks for the master password. If the master password is changed on another computer, the saved key stops fitting; it's discarded and you're asked for the password.
+- **Stay signed in on this computer** (Settings > Security, off by default): Nexus opens without asking for the master password. Only the vault key is saved (never the master password), in the OS's per-user secret store: Windows DPAPI (encrypted to your Windows account), the macOS Keychain, or the Linux desktop keyring (needs `secret-tool`). Anyone who can use the computer as you can then open the vault, so only turn this on for a computer that's yours and protected by its own sign-in. Locking still asks for the master password. If the master password is changed on another computer, the saved key stops fitting; it's discarded and you're asked for the password.
 - **SSH host keys** are verified. The first connection shows the fingerprint for you to confirm. If a key ever changes you get a prominent warning, and it defaults to Abort.
 - **SSH algorithms**: weak options (CBC ciphers, 3DES, SHA-1/MD5 MACs, SHA-1 key exchange, `ssh-rsa` signatures) are turned off. For old switches or appliances that can't connect without them, edit the host and tick **Allow legacy SSH algorithms**.
 - **SSH passwords** are dropped from memory once login finishes. The saved password is only sent automatically to a plain login prompt (`Password:`). Anything else, like one-time codes or "New password", is shown to you.
-- **RDP passwords**: in a tab, the password goes straight to the Remote Desktop control (Windows) or to FreeRDP (macOS, Linux) in memory, so nothing is written to disk. For hosts set to open in a separate window: on Windows the password goes to Windows Credential Manager (`TERMSRV/<host>`) for your logon session only, is removed when that window closes or the app exits, and any credential you had already saved for that host is put back; the Remote Desktop client is always started from `C:\Windows\System32`. On macOS and Linux the password is written to the FreeRDP client's standard input (`/from-stdin`), so it never appears on a command line, in an `.rdp` file or in the process list. Microsoft's Windows App on a Mac can't receive a password at all; RemoteVault offers to copy it to the clipboard and clears the clipboard after 30 seconds.
-- **RDP server certificates**: in a tab on macOS and Linux, the first connection to a server shows its certificate and asks whether to trust it; a changed certificate gets a warning that defaults to Cancel. Accepted certificates are remembered under `~/.config/RemoteVault/RemoteVault/`. Separate FreeRDP windows trust a server's certificate on first use and refuse to connect if it later changes (FreeRDP keeps them in `~/.config/freerdp/known_hosts2`).
+- **RDP passwords**: in a tab, the password goes straight to the Remote Desktop control (Windows) or to FreeRDP (macOS, Linux) in memory, so nothing is written to disk. For hosts set to open in a separate window: on Windows the password goes to Windows Credential Manager (`TERMSRV/<host>`) for your logon session only, is removed when that window closes or the app exits, and any credential you had already saved for that host is put back; the Remote Desktop client is always started from `C:\Windows\System32`. On macOS and Linux the password is written to the FreeRDP client's standard input (`/from-stdin`), so it never appears on a command line, in an `.rdp` file or in the process list. Microsoft's Windows App on a Mac can't receive a password at all; Nexus offers to copy it to the clipboard and clears the clipboard after 30 seconds.
+- **RDP server certificates**: in a tab on macOS and Linux, the first connection to a server shows its certificate and asks whether to trust it; a changed certificate gets a warning that defaults to Cancel. Accepted certificates are remembered under `~/.config/RemoteVault/RemoteVault/` (the folder kept its old name so certificates you already accepted aren't lost). Separate FreeRDP windows trust a server's certificate on first use and refuse to connect if it later changes (FreeRDP keeps them in `~/.config/freerdp/known_hosts2`).
 - **Pasting**: control characters are stripped from pasted text, so the clipboard can't smuggle in hidden key sequences. Any paste that would run straight away (multiple lines, or a line ending in Enter) asks for confirmation.
 - **Builds**: dependency versions are pinned in `requirements.txt`. Executables are built without UPX compression, which often trips antivirus. To code-sign the Windows exe, set `SIGN_CERT_THUMBPRINT` before running `build.bat`. The Mac and Linux builds are not signed.
 
@@ -97,7 +97,7 @@ All app shortcuts use Ctrl+Shift (Cmd+Shift on a Mac) so normal shell keys (Ctrl
 ## Console connections
 
 - Add a saved console with **New host** and protocol **Console (serial / COM port)**: pick the port, speed and line settings (most network gear uses **9600 8N1**, no flow control). Console hosts go in a **Console** group by default. Ports are `COM3` and so on on Windows, `/dev/cu.usbserial-...` on a Mac and `/dev/ttyUSB0` on Linux.
-- USB console cables often get a different port name when plugged into another USB port. If the saved port isn't there, RemoteVault asks which port to use and remembers it.
+- USB console cables often get a different port name when plugged into another USB port. If the saved port isn't there, Nexus asks which port to use and remembers it.
 - In the tab: change **Baud** on the fly, **Send break** for ROMMON / password recovery, and, if the host has a saved credential, **Type username** / **Type password** to send it to the login prompt.
 - A serial port can only be open in one place at a time. If PuTTY, screen or a vendor tool has the port, close it first.
 
@@ -108,10 +108,10 @@ On Windows, tabs host Microsoft's own Remote Desktop control. On macOS and Linux
 - The remote desktop resizes to fit the tab. On high-DPI screens like a Surface, it starts scaled and switches to sharp, native resolution a moment after you log in. That needs Windows 8.1 / Server 2012 R2 or newer on the remote side; older servers stay scaled.
 - **Full screen** button: the normal Remote Desktop bar appears at the top of the screen so you can return to the tab.
 - When you click inside a session, the keyboard goes to the remote PC. Use the mouse to switch tabs. On Windows, Ctrl+Alt+End sends Ctrl+Alt+Del to the remote PC; on macOS and Linux use the tab's **Send keys** menu.
-- To use a separate window for a host, Edit the host and set **RDP options > Open in** to the separate-window option. On Windows that is the classic Remote Desktop window; on macOS and Linux it is the FreeRDP client (`sdl-freerdp` on a Mac, `xfreerdp` on Linux, found on your PATH), or Microsoft's Windows App on a Mac without FreeRDP. Set `REMOTEVAULT_FREERDP=/path/to/client` to use a specific client.
+- To use a separate window for a host, Edit the host and set **RDP options > Open in** to the separate-window option. On Windows that is the classic Remote Desktop window; on macOS and Linux it is the FreeRDP client (`sdl-freerdp` on a Mac, `xfreerdp` on Linux, found on your PATH), or Microsoft's Windows App on a Mac without FreeRDP. Set `NEXUS_FREERDP=/path/to/client` to use a specific client.
 - Tabs always open inside the app. **Display**, **Use all monitors** and **Smart sizing** only apply to separate windows. In a tab, use the **Full screen** button: the session switches to your monitor's resolution, and fits the tab again when you return.
 - FreeRDP tabs: **Share clipboard** copies text both ways (not files or images). **Share local drives** shares your home folder as a drive named "Home". Printer sharing isn't available in FreeRDP tabs. The RDP log (Help menu) records connection events for troubleshooting; it never contains passwords.
-- If the embedded control can't load, RemoteVault opens a separate window automatically.
+- If the embedded control can't load, Nexus opens a separate window automatically.
 
 ## Developing on another OS
 
@@ -139,9 +139,10 @@ remotevault/rdp_native.py    embedded RDP tab on macOS / Linux (FreeRDP via remo
 remotevault/dialogs.py       unlock, host editor, credentials, settings
 remotevault/notes_panel.py   notes sidebar
 remotevault/theme.py         shared dark theme and icons
+remotevault/assets/          app logo shown in the app (icon.ico / icon.icns / icon.png are the OS icons)
 remotevault/main_window.py   host tree, tabs, auto-lock
 setup.bat / run.bat / build.bat   Windows scripts;  setup.sh / run.sh / build.sh / build_native.sh  macOS and Linux
-RemoteVault.spec             PyInstaller build for all three OSes
+Nexus.spec                   PyInstaller build for all three OSes
 ```
 
 ## Ideas for later

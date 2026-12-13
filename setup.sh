@@ -17,4 +17,4 @@ pip install -r requirements.txt
 bash ./build_native.sh || echo "Couldn't build the RDP tab helper; RDP will open in a separate window."
 echo
 echo "Setup complete."
-[ "$1" = "quiet" ] || echo "Run ./run.sh to start RemoteVault, or ./build.sh to install it as an app."
+[ "$1" = "quiet" ] || echo "Run ./run.sh to start Nexus, or ./build.sh to install it as an app."

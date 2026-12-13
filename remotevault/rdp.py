@@ -18,13 +18,15 @@ import threading
 from .platform_utils import IS_MAC, IS_WINDOWS, child_environment, rdp_log
 
 MAC_RDP_APPS = ("Windows App", "Microsoft Remote Desktop")
-TEMP_COMMENT = "Temporary - RemoteVault"
+TEMP_COMMENT = "Temporary - Nexus"
+# also recognise entries left by builds from before the app was renamed from RemoteVault
+TEMP_COMMENTS = {TEMP_COMMENT, "Temporary - RemoteVault"}
 _active: dict[str, int] = {}               # target -> number of open mstsc windows using it
 _backups: dict[str, dict | None] = {}      # target -> the user's own credential we replaced
 _lock = threading.Lock()
 
 DEFAULT_RDP_OPTIONS = {
-    "open_in": "tab",            # tab (embedded in RemoteVault) | window (mstsc)
+    "open_in": "tab",            # tab (embedded in Nexus) | window (mstsc)
     "screen_mode": "windowed",   # windowed | fullscreen
     "width": 1600,
     "height": 900,
@@ -124,7 +126,7 @@ def _acquire_target(target: str, username: str, password: str) -> None:
         if _active.get(target, 0) == 0:
             existing = _cred_read(target)
             # a leftover temporary credential of ours (e.g. after a crash) isn't worth keeping
-            _backups[target] = None if (existing is None or existing["comment"] == TEMP_COMMENT) else existing
+            _backups[target] = None if (existing is None or existing["comment"] in TEMP_COMMENTS) else existing
         _cred_write(target, username, password)
         _active[target] = _active.get(target, 0) + 1
 
@@ -270,9 +272,9 @@ def freerdp_client() -> tuple[str, str] | None:
 
     macOS: sdl-freerdp draws with native windows; xfreerdp needs XQuartz, so it comes last.
     Linux: xfreerdp is the mature one (works on Wayland through XWayland); sdl-freerdp is next.
-    REMOTEVAULT_FREERDP=/path/to/client overrides the search.
+    NEXUS_FREERDP=/path/to/client overrides the search (REMOTEVAULT_FREERDP still works too).
     """
-    override = os.environ.get("REMOTEVAULT_FREERDP")
+    override = os.environ.get("NEXUS_FREERDP") or os.environ.get("REMOTEVAULT_FREERDP")
     if override and os.path.isfile(override):
         return override, ("x11" if "xfreerdp" in os.path.basename(override) else "sdl")
     names = (["sdl-freerdp3", "sdl-freerdp", "xfreerdp3", "xfreerdp"] if IS_MAC

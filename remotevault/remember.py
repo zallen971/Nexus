@@ -23,6 +23,8 @@ import tempfile
 
 from .platform_utils import IS_MAC, IS_WINDOWS
 
+# These identifiers predate the rename to Nexus. They stay the same so a key saved by an
+# earlier build is still found (changing them would silently turn "stay signed in" off).
 SERVICE = "RemoteVault"
 _ENTROPY_PREFIX = b"RemoteVault stay-signed-in v1:"
 
