@@ -6,6 +6,10 @@
 set -e
 cd "$(dirname "$0")"
 OS="$(uname)"
+# Check before building: the build replaces dist/, and a copy running from there would break
+if pgrep -x Nexus >/dev/null 2>&1 || pgrep -x RemoteVault >/dev/null 2>&1; then
+  echo "Nexus is running. Quit it (Cmd+Q on a Mac) and run build.sh again."; exit 1
+fi
 if [ ! -x .venv/bin/python ]; then
   echo "First-time setup: installing what Nexus needs. This takes a few minutes..."
   bash ./setup.sh quiet  # also builds the RDP tab helper
@@ -20,11 +24,14 @@ pyinstaller --noconfirm Nexus.spec
 if [ "$OS" = "Darwin" ]; then
   DEST="/Applications"
   [ -w "$DEST" ] || { DEST="$HOME/Applications"; mkdir -p "$DEST"; }
-  if pgrep -x Nexus >/dev/null 2>&1 || pgrep -x RemoteVault >/dev/null 2>&1; then
-    echo "Nexus is running. Quit it and run build.sh again."; exit 1
-  fi
   rm -rf "$DEST/Nexus.app" "/Applications/RemoteVault.app" "$HOME/Applications/RemoteVault.app" 2>/dev/null || true
   ditto dist/Nexus.app "$DEST/Nexus.app"
+  # Leave only the installed copy, so Spotlight, Launchpad and the Dock can't open the build
+  # copy in dist/ (which the next build deletes while it may be running).
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" -u "$PWD/dist/Nexus.app" 2>/dev/null || true
+  rm -rf dist/Nexus.app dist/Nexus
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$DEST/Nexus.app" 2>/dev/null || true
   echo
   echo "Installed: $DEST/Nexus.app"
   echo "Open it from Launchpad or Spotlight. To keep it in the Dock: right-click its Dock icon > Options > Keep in Dock."
@@ -34,9 +41,6 @@ else
   BIN="$HOME/.local/bin"
   APPS="$HOME/.local/share/applications"
   ICONS="$HOME/.local/share/icons/hicolor/256x256/apps"
-  if pgrep -x Nexus >/dev/null 2>&1 || pgrep -x RemoteVault >/dev/null 2>&1; then
-    echo "Nexus is running. Quit it and run build.sh again."; exit 1
-  fi
   rm -rf "$DEST"
   # remove the install from before the rename (the vault lives elsewhere and is not touched)
   rm -rf "$HOME/.local/opt/RemoteVault"
