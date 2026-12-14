@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
+import threading
 import time
 
 import os
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
                                QTabWidget, QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import rdp, rdp_native
+from . import rdp, rdp_native, updates
 from .dialogs import (AskCredentialsDialog, ChangePasswordDialog, CredentialsDialog, HostDialog,
                       SettingsDialog, UnlockDialog)
 from .local_shell import TERMINAL_TOOLTIP, LocalTab, available_shells
@@ -206,6 +207,30 @@ class ActivityFilter(QObject):
         return False
 
 
+class UpdateChecker(QObject):
+    """Runs updates.check() on a background thread and reports back on the UI thread."""
+    done = Signal(object, bool)  # UpdateStatus, manual
+
+    def __init__(self):
+        super().__init__()
+        self.running = False
+
+    def start(self, manual: bool):
+        if self.running:
+            return
+        self.running = True
+
+        def run():
+            try:
+                status = updates.check()
+            except Exception as e:  # noqa: BLE001
+                status = updates.UpdateStatus("error", str(e))
+            self.running = False
+            self.done.emit(status, manual)
+
+        threading.Thread(target=run, name="update-check", daemon=True).start()
+
+
 # -------------------------------------------------------------------- window
 class MainWindow(QMainWindow):
     def __init__(self, vault: Vault):
@@ -335,6 +360,16 @@ class MainWindow(QMainWindow):
         self.lock_timer = QTimer(self)
         self.lock_timer.timeout.connect(self._check_idle)
         self.lock_timer.start(10_000)
+
+        # update check: shortly after starting, then twice a day (Settings can turn it off)
+        self._update_status_found = None
+        self._update_on_quit = False
+        self.update_checker = UpdateChecker()
+        self.update_checker.done.connect(self._update_checked)
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(lambda: self._check_for_updates(manual=False))
+        self.update_timer.start(12 * 3600 * 1000)
+        QTimer.singleShot(15_000, lambda: self._check_for_updates(manual=False))
         self._locking = False
 
         self.refresh_tree()
@@ -442,6 +477,13 @@ class MainWindow(QMainWindow):
         sb.setSizeGripEnabled(False)
         self.lock_status = QLabel()
         self.vault_status = QLabel()
+        self.update_btn = QPushButton("Update available")
+        set_variant(self.update_btn, "primary")
+        self.update_btn.setCursor(Qt.PointingHandCursor)
+        self.update_btn.setToolTip("A newer version of Nexus is on GitHub")
+        self.update_btn.clicked.connect(lambda: self._show_update(self._update_status_found))
+        self.update_btn.hide()
+        sb.addPermanentWidget(self.update_btn)
         sb.addPermanentWidget(self.vault_status)
         sb.addPermanentWidget(self.lock_status)
         self._update_status()
@@ -499,9 +541,11 @@ class MainWindow(QMainWindow):
         h = self.menuBar().addMenu("&Help")
         act(h, "Keyboard shortcuts", self._show_shortcuts)
         act(h, "RDP log...", self._open_rdp_log)
+        act(h, "Check for updates...", lambda: self._check_for_updates(manual=True))
         act(h, "About", lambda: QMessageBox.about(
             self, APP_NAME, f"<b>{APP_NAME}</b><br>SSH + RDP connection manager with an "
-            f"encrypted credential vault.<br><br>Vault file:<br><small>{self.vault.path}</small>"))
+            f"encrypted credential vault.<br><br>Version: {updates.version_text()}"
+            f"<br><br>Vault file:<br><small>{self.vault.path}</small>"))
 
         focus_search = QAction(self)
         focus_search.setShortcut(QKeySequence("Ctrl+Shift+F"))
@@ -1002,6 +1046,64 @@ class MainWindow(QMainWindow):
         rdp_native.shutdown_all()
         rdp.cleanup_all()
 
+    # ---------------------------------------------------------------- updates
+    def _check_for_updates(self, manual: bool):
+        if not manual and not (self.vault.is_unlocked and self.vault.settings.get("check_updates", True)):
+            return
+        if manual:
+            self.statusBar().showMessage("Checking for updates...", 30_000)
+        self.update_checker.start(manual)
+
+    def _update_checked(self, status, manual: bool):
+        if status.state == "available":
+            self._update_status_found = status
+            self.update_btn.setText(f"Update available ({status.count} change{'s' if status.count != 1 else ''})"
+                                    if status.count else "Update available")
+            self.update_btn.show()
+            if manual:
+                self.statusBar().clearMessage()
+                self._show_update(status)
+            else:
+                self.statusBar().showMessage("A Nexus update is available - click Update available "
+                                             "(bottom right) to see what's new.", 15_000)
+        elif manual:
+            self.statusBar().clearMessage()
+            if status.state == "current":
+                self.update_btn.hide()
+                QMessageBox.information(self, "Check for updates", "Nexus is up to date.\n\n"
+                                        f"Version: {updates.version_text()}")
+            else:
+                QMessageBox.warning(self, "Check for updates", f"{status.message}\n\n"
+                                    f"To update by hand: {updates.manual_steps()}")
+
+    def _show_update(self, status):
+        if status is None:
+            return
+        changes = "\n".join(f"  • {c}" for c in status.commits)
+        more = status.count - len(status.commits)
+        if more > 0:
+            changes += f"\n  ...and {more} more"
+        box = QMessageBox(QMessageBox.Information, "Update available",
+                          "A newer version of Nexus is on GitHub."
+                          + (f"\n\nWhat's new:\n{changes}" if changes else ""), parent=self)
+        if not updates.can_update_automatically():
+            box.setInformativeText(f"To update: {updates.manual_steps()}")
+            box.exec()
+            return
+        live = self._live_session_count()
+        box.setInformativeText(
+            "Update now closes Nexus, gets the new version and rebuilds it in a separate window "
+            "(this takes a few minutes), then opens Nexus again. Your vault isn't touched."
+            + (f"\n\n{live} open session{'s' if live != 1 else ''} will be closed." if live else ""))
+        go = box.addButton("Update now", QMessageBox.AcceptRole)
+        box.setDefaultButton(box.addButton("Later", QMessageBox.RejectRole))
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+        self._update_on_quit = True
+        if not self.close():  # cancelled (e.g. at the "sessions are open" question)
+            self._update_on_quit = False
+
     def _live_session_count(self) -> int:
         return sum(1 for i in range(self.tabs.count())
                    if isinstance(self.tabs.widget(i), SESSION_TABS) and self.tabs.widget(i).is_connected)
@@ -1017,3 +1119,9 @@ class MainWindow(QMainWindow):
         self._save_ui_state()
         self.vault.lock()
         e.accept()
+        if self._update_on_quit:
+            try:
+                updates.start_update()  # waits for Nexus to exit, then updates and reopens it
+            except OSError as err:
+                QMessageBox.critical(None, APP_NAME, f"The update couldn't be started:\n{err}\n\n"
+                                     f"To update by hand: {updates.manual_steps()}")

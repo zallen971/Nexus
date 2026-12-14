@@ -35,4 +35,6 @@ echo Installed: %DEST%\Nexus.exe
 echo A "Nexus" shortcut was added to your Start Menu.
 echo To pin it: open Start, search Nexus, right-click it, choose "Pin to taskbar".
 echo If you had RemoteVault pinned to the taskbar, unpin that old icon - it no longer works.
-pause
+REM update.bat (Help > Check for updates in Nexus) opens Nexus itself, so no pause then
+if not defined NEXUS_UPDATING pause
+exit /b 0

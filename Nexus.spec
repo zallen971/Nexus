@@ -1,11 +1,31 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec for Windows (single Nexus.exe), macOS (Nexus.app) and Linux
 # (dist/Nexus/ folder). Used by build.bat and build.sh.
+import json
 import os
+import subprocess
 import sys
+from datetime import datetime
 
 is_win = sys.platform == "win32"
 is_mac = sys.platform == "darwin"
+
+
+def _git(*args):
+    try:
+        r = subprocess.run(["git", *args], cwd=SPECPATH, capture_output=True, text=True, timeout=30)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+# Which commit this build is, and where its source folder is: Help > Check for updates
+# compares it with the main branch on GitHub, and updates by running update.bat / update.sh there.
+os.makedirs("build", exist_ok=True)
+build_info = os.path.join("build", "build_info.json")
+with open(build_info, "w", encoding="utf-8") as f:
+    json.dump({"commit": _git("rev-parse", "HEAD"), "repo_dir": os.path.abspath(SPECPATH),
+               "built": datetime.now().isoformat(timespec="seconds")}, f)
 
 binaries = []
 hiddenimports = []
@@ -26,7 +46,8 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=binaries,
-    datas=[(os.path.join("remotevault", "assets", "app_icon.png"), os.path.join("remotevault", "assets"))],
+    datas=[(os.path.join("remotevault", "assets", "app_icon.png"), os.path.join("remotevault", "assets")),
+           (build_info, "remotevault")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

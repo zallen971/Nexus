@@ -34,6 +34,12 @@ The installed app carries its own copy of FreeRDP, so it keeps working if Homebr
 
 Linux support was written against FreeRDP's documented interfaces but has had less testing than Windows and macOS; please report anything odd.
 
+### Updates
+
+Nexus checks the **main** branch on GitHub shortly after it starts and twice a day while it's open. When there's a newer version, an **Update available** button appears at the bottom right. Click it to see what's new; **Update now** closes Nexus, then a window (Command Prompt on Windows, Terminal on a Mac) runs `git pull` and the build script in the folder Nexus was built from, and opens Nexus again when it's done (a few minutes). Your vault isn't touched. **Help > Check for updates** checks straight away, and **Settings > Updates** turns the automatic check off.
+
+The check uses that source folder and your normal git sign-in (a private repository works), so keep the folder where it is. If it's moved or deleted, clone the repository again and run the build script once. You can also update by hand at any time: `git pull`, then `build.bat` / `./build.sh`. A copy built before update checks were added needs one update by hand.
+
 ### Using the same vault on more than one computer
 
 Copy `vault.rvault` from one computer to the other (see **Vault file** below for the locations) and unlock it with the same master password. Hosts, credentials, SSH keys and notes all come across. The copies don't sync, so pick one as the main copy, or keep it in a synced folder and start the app with `--vault <path>`. Don't edit it on two machines at the same time. Terminal fonts that only exist on one OS fall back to a similar one on the other.
@@ -131,6 +137,7 @@ remotevault/ssh_session.py   paramiko session on a background thread
 remotevault/terminal_widget.py  pyte-based terminal emulator widget
 remotevault/flow.py          terminal I/O off the UI thread: background writer, output backpressure
 remotevault/secure_clipboard.py  copied passwords: auto-clear, kept out of clipboard history and RDP
+remotevault/updates.py       update check (git fetch of main in the source folder) and update.bat / update.sh launcher
 remotevault/conpty.py        Windows pseudo console for local terminals
 remotevault/pty_process.py   macOS / Linux pseudo-terminal for local terminals
 remotevault/local_shell.py   local terminal tab and shell discovery

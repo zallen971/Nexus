@@ -855,6 +855,22 @@ class SettingsDialog(QDialog):
         form.addRow(note)
         lay.addWidget(term)
 
+        # ------------------------------------------------------------- updates
+        from . import updates
+        upd = QGroupBox("Updates")
+        ul = QVBoxLayout(upd)
+        self.check_updates = QCheckBox("Check for updates automatically")
+        self.check_updates.setChecked(bool(s.get("check_updates", True)))
+        ul.addWidget(self.check_updates)
+        repo = updates.build_info().get("repo_dir") or "unknown"
+        upd_note = QLabel(f"Compares this copy ({updates.version_text()}) with the main branch on "
+                          f"GitHub, using the source folder it was built from: {repo}. "
+                          "Help > Check for updates checks now.")
+        upd_note.setObjectName("hint")
+        upd_note.setWordWrap(True)
+        ul.addWidget(upd_note)
+        lay.addWidget(upd)
+
         self.error = error_label()
         lay.addWidget(self.error)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -877,7 +893,8 @@ class SettingsDialog(QDialog):
                                    auto_lock_last_minutes=self.lock.value(),
                                    font_family=self.font.currentFont().family(),
                                    font_size=self.size.value(),
-                                   scrollback_lines=self.scrollback.value())
+                                   scrollback_lines=self.scrollback.value(),
+                                   check_updates=self.check_updates.isChecked())
         try:
             self.vault.save()
         except VaultError as e:

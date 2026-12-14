@@ -50,6 +50,7 @@ DEFAULT_SETTINGS = {
     "font_family": default_mono_font(),
     "font_size": 11,
     "scrollback_lines": 5000,
+    "check_updates": True,
 }
 
 
