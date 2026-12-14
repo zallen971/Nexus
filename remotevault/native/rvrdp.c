@@ -28,6 +28,7 @@
 #include <freerdp/channels/channels.h>
 #include <freerdp/codec/color.h>
 #include <freerdp/constants.h>
+#include <freerdp/crypto/certificate.h>
 #include <freerdp/event.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
@@ -74,10 +75,11 @@ typedef struct
 	void (*on_paint)(int x, int y, int w, int h);
 	void (*on_resize)(int w, int h);
 	void (*on_state)(int state);
-	/* return 1 = accept and remember, 2 = accept this time, 0 = reject */
+	/* return 1 = accept and remember, 2 = accept this time, 0 = reject.
+	   flags: RV_CERT_CHANGED, RV_CERT_MISMATCH. fingerprint is always a SHA-256 fingerprint. */
 	unsigned (*on_verify_cert)(const char* host, int port, const char* common_name,
 	                           const char* subject, const char* issuer, const char* fingerprint,
-	                           int changed);
+	                           int flags);
 	/* bgra is width*height*4 bytes, only valid during the call */
 	void (*on_cursor)(int kind, int w, int h, int hot_x, int hot_y, const unsigned char* bgra);
 	void (*on_clipboard)(const char* utf8);
@@ -104,6 +106,7 @@ struct rv_session
 	rv_callbacks cb;
 	HANDLE wake; /* wakes the RDP thread to handle queued work */
 	volatile BOOL active;
+	volatile BOOL stopping; /* rv_stop() was called */
 	BOOL ever_active; /* PostConnect succeeded at least once */
 	int reconnects;
 	UINT64 first_reconnect_ms;
@@ -116,11 +119,27 @@ struct rv_session
 	BOOL want_clip_announce;
 	char* local_clip; /* local clipboard text offered to the server (UTF-8, CRLF) */
 
-	DispClientContext* disp; /* RDP thread only */
+	/* channel callbacks can run on FreeRDP's channel threads, so these are under the lock too */
+	DispClientContext* disp;
 	BOOL disp_ready;
 	CliprdrClientContext* clip;
 	BOOL clip_ready;
 };
+
+#define RV_CERT_CHANGED 1  /* differs from the certificate accepted before */
+#define RV_CERT_MISMATCH 2 /* issued to a different name than the host connected to */
+
+/* Free text that may hold something secret (clipboard contents), wiping it first. */
+static void rv_free_secret(char* p)
+{
+	if (p)
+	{
+		volatile char* v = p;
+		while (*v)
+			*v++ = 0;
+		free(p);
+	}
+}
 
 #define RV(ctx) (((rvContext*)(ctx))->rv)
 
@@ -290,9 +309,10 @@ static UINT rv_clip_send_format_list(rv_session* rv)
 	list.common.msgType = CB_FORMAT_LIST;
 	pthread_mutex_lock(&rv->lock);
 	list.numFormats = rv->local_clip ? 1 : 0;
+	CliprdrClientContext* clip = rv->clip;
 	pthread_mutex_unlock(&rv->lock);
 	list.formats = &format;
-	return rv->clip->ClientFormatList(rv->clip, &list);
+	return clip ? clip->ClientFormatList(clip, &list) : CHANNEL_RC_OK;
 }
 
 static UINT rv_clip_server_caps(CliprdrClientContext* clip, const CLIPRDR_CAPABILITIES* caps)
@@ -317,7 +337,9 @@ static UINT rv_clip_monitor_ready(CliprdrClientContext* clip, const CLIPRDR_MONI
 	UINT rc = clip->ClientCapabilities(clip, &caps);
 	if (rc != CHANNEL_RC_OK)
 		return rc;
+	pthread_mutex_lock(&rv->lock);
 	rv->clip_ready = TRUE;
+	pthread_mutex_unlock(&rv->lock);
 	return rv_clip_send_format_list(rv);
 }
 
@@ -374,7 +396,11 @@ static UINT rv_clip_server_data_request(CliprdrClientContext* clip,
 	else
 		resp.common.msgFlags = CB_RESPONSE_FAIL;
 	UINT rc = clip->ClientFormatDataResponse(clip, &resp);
-	free(text);
+	if (text)
+	{
+		memset(text, 0, (len + 1) * sizeof(WCHAR));
+		free(text);
+	}
 	return rc;
 }
 
@@ -390,7 +416,7 @@ static UINT rv_clip_server_data_response(CliprdrClientContext* clip,
 	{
 		if (rv->cb.on_clipboard)
 			rv->cb.on_clipboard(text);
-		free(text);
+		rv_free_secret(text);
 	}
 	return CHANNEL_RC_OK;
 }
@@ -403,7 +429,9 @@ static UINT rv_disp_caps(DispClientContext* disp, UINT32 max_monitors, UINT32 fa
 	WINPR_UNUSED(factor_a);
 	WINPR_UNUSED(factor_b);
 	rv_session* rv = disp->custom;
+	pthread_mutex_lock(&rv->lock);
 	rv->disp_ready = TRUE;
+	pthread_mutex_unlock(&rv->lock);
 	rv_log(rv, "display control ready (desktop follows the tab size)");
 	SetEvent(rv->wake);
 	return CHANNEL_RC_OK;
@@ -415,9 +443,12 @@ static void rv_channel_connected(void* context, const ChannelConnectedEventArgs*
 	rv_session* rv = RV(context);
 	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
 	{
-		rv->disp = (DispClientContext*)e->pInterface;
-		rv->disp->custom = rv;
-		rv->disp->DisplayControlCaps = rv_disp_caps;
+		DispClientContext* disp = (DispClientContext*)e->pInterface;
+		disp->custom = rv;
+		disp->DisplayControlCaps = rv_disp_caps;
+		pthread_mutex_lock(&rv->lock);
+		rv->disp = disp;
+		pthread_mutex_unlock(&rv->lock);
 	}
 	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
@@ -429,7 +460,9 @@ static void rv_channel_connected(void* context, const ChannelConnectedEventArgs*
 		clip->ServerFormatListResponse = rv_clip_server_format_list_response;
 		clip->ServerFormatDataRequest = rv_clip_server_data_request;
 		clip->ServerFormatDataResponse = rv_clip_server_data_response;
+		pthread_mutex_lock(&rv->lock);
 		rv->clip = clip;
+		pthread_mutex_unlock(&rv->lock);
 	}
 	else
 		freerdp_client_OnChannelConnectedEventHandler(context, e);
@@ -440,13 +473,17 @@ static void rv_channel_disconnected(void* context, const ChannelDisconnectedEven
 	rv_session* rv = RV(context);
 	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
 	{
+		pthread_mutex_lock(&rv->lock);
 		rv->disp = NULL;
 		rv->disp_ready = FALSE;
+		pthread_mutex_unlock(&rv->lock);
 	}
 	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
+		pthread_mutex_lock(&rv->lock);
 		rv->clip = NULL;
 		rv->clip_ready = FALSE;
+		pthread_mutex_unlock(&rv->lock);
 	}
 	else
 		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
@@ -527,15 +564,45 @@ static BOOL rv_authenticate(freerdp* instance, char** username, char** password,
 	return TRUE;
 }
 
+/* FreeRDP sometimes passes the whole certificate (PEM) instead of a fingerprint: always show
+   a SHA-256 fingerprint. The result must be freed. */
+static char* rv_fingerprint(const char* fp, DWORD flags)
+{
+	if (!fp)
+		return _strdup("");
+	if (!(flags & VERIFY_CERT_FLAG_FP_IS_PEM))
+		return _strdup(fp);
+	char* out = NULL;
+	rdpCertificate* cert = freerdp_certificate_new_from_pem(fp);
+	if (cert)
+	{
+		out = freerdp_certificate_get_fingerprint_by_hash(cert, "sha256");
+		freerdp_certificate_free(cert);
+	}
+	return out ? out : _strdup("(unavailable)");
+}
+
+static DWORD rv_ask_cert(rv_session* rv, const char* host, UINT16 port, const char* common_name,
+                         const char* subject, const char* issuer, const char* fingerprint,
+                         DWORD flags, int rv_flags)
+{
+	if (!rv->cb.on_verify_cert || rv->stopping)
+		return 0;
+	if (flags & VERIFY_CERT_FLAG_MISMATCH)
+		rv_flags |= RV_CERT_MISMATCH;
+	char* fp = rv_fingerprint(fingerprint, flags);
+	DWORD r = rv->cb.on_verify_cert(host, port, common_name, subject, issuer, fp ? fp : "",
+	                                rv_flags);
+	free(fp);
+	return rv->stopping ? 0 : r; /* stopped while asking: don't connect */
+}
+
 static DWORD rv_verify_cert(freerdp* instance, const char* host, UINT16 port,
                             const char* common_name, const char* subject, const char* issuer,
                             const char* fingerprint, DWORD flags)
 {
-	WINPR_UNUSED(flags);
-	rv_session* rv = RV(instance->context);
-	if (!rv->cb.on_verify_cert)
-		return 0;
-	return rv->cb.on_verify_cert(host, port, common_name, subject, issuer, fingerprint, 0);
+	return rv_ask_cert(RV(instance->context), host, port, common_name, subject, issuer,
+	                   fingerprint, flags, 0);
 }
 
 static DWORD rv_verify_changed_cert(freerdp* instance, const char* host, UINT16 port,
@@ -547,11 +614,8 @@ static DWORD rv_verify_changed_cert(freerdp* instance, const char* host, UINT16 
 	WINPR_UNUSED(old_subject);
 	WINPR_UNUSED(old_issuer);
 	WINPR_UNUSED(old_fingerprint);
-	WINPR_UNUSED(flags);
-	rv_session* rv = RV(instance->context);
-	if (!rv->cb.on_verify_cert)
-		return 0;
-	return rv->cb.on_verify_cert(host, port, common_name, subject, issuer, new_fingerprint, 1);
+	return rv_ask_cert(RV(instance->context), host, port, common_name, subject, issuer,
+	                   new_fingerprint, flags, RV_CERT_CHANGED);
 }
 
 static BOOL rv_gateway_message(freerdp* instance, UINT32 type, BOOL display_mandatory,
@@ -598,12 +662,14 @@ static void rv_do_pending(rv_session* rv)
 {
 	BOOL resize = FALSE, announce = FALSE;
 	DISPLAY_CONTROL_MONITOR_LAYOUT layout = { 0 };
+	DispClientContext* disp = NULL;
 
 	pthread_mutex_lock(&rv->lock);
 	if (rv->want_resize && rv->disp && rv->disp_ready)
 	{
 		rv->want_resize = FALSE;
 		resize = TRUE;
+		disp = rv->disp;
 		layout.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
 		layout.Width = rv->rw;
 		layout.Height = rv->rh;
@@ -621,7 +687,7 @@ static void rv_do_pending(rv_session* rv)
 	}
 	pthread_mutex_unlock(&rv->lock);
 
-	if (resize && rv->disp->SendMonitorLayout(rv->disp, 1, &layout) != CHANNEL_RC_OK)
+	if (resize && disp->SendMonitorLayout(disp, 1, &layout) != CHANNEL_RC_OK)
 		rv_log(rv, "display resize request failed");
 	if (announce)
 		(void)rv_clip_send_format_list(rv);
@@ -630,7 +696,7 @@ static void rv_do_pending(rv_session* rv)
 /* -------------------------------------------------------------------- public API */
 RV_EXPORT int rv_abi_version(void)
 {
-	return 3;
+	return 4;
 }
 
 /* "built against X, running Y" - a mismatch after `brew upgrade freerdp` means: rebuild */
@@ -796,6 +862,7 @@ out:
 /* Ends the session from any thread; rv_run() then returns. */
 RV_EXPORT void rv_stop(rv_session* rv)
 {
+	rv->stopping = TRUE;
 	rv->active = FALSE;
 	(void)freerdp_abort_connect_context(rv->context);
 	(void)SetEvent(rv->wake);
@@ -809,7 +876,7 @@ RV_EXPORT void rv_free(rv_session* rv)
 	freerdp_client_context_free(rv->context);
 	(void)CloseHandle(rv->wake);
 	free(rv->front);
-	free(rv->local_clip);
+	rv_free_secret(rv->local_clip);
 	pthread_mutex_destroy(&rv->lock);
 	free(rv);
 }
@@ -844,7 +911,7 @@ RV_EXPORT void rv_request_resize(rv_session* rv, int width, int height, int desk
 RV_EXPORT void rv_set_clipboard(rv_session* rv, const char* utf8)
 {
 	pthread_mutex_lock(&rv->lock);
-	free(rv->local_clip);
+	rv_free_secret(rv->local_clip);
 	rv->local_clip = (utf8 && *utf8) ? _strdup(utf8) : NULL;
 	rv->want_clip_announce = TRUE;
 	pthread_mutex_unlock(&rv->lock);

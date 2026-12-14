@@ -5,3 +5,12 @@ paramiko==5.0.0
 pyte==0.8.2
 cryptography==50.0.2
 pyserial==3.5
+
+# Installed by the packages above. Pinned too, so a new release of one of these can't
+# change a build without being tested first. (PySide6 pins its own parts exactly.)
+bcrypt==5.1.0
+cffi==2.1.1
+invoke==3.0.3
+PyNaCl==1.6.2
+pycparser==3.12
+wcwidth==0.9.6

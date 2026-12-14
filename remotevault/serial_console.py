@@ -367,6 +367,7 @@ class SerialTab(QWidget):
     def connect_session(self):
         if "://" not in self.port and not self._ensure_port():
             return
+        self.term.reset_modes()  # don't inherit modes from the last session
         sess = SerialSession(self.port, self.cfg, after=self.session)
         self.session = sess
         sess.data_received.connect(lambda d: self.term.feed(d) if sess is self.session else None)

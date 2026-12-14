@@ -7,21 +7,23 @@ REM thumbprint (and have signtool.exe from the Windows SDK on PATH) before runni
 cd /d "%~dp0"
 if not exist .venv\Scripts\activate.bat (echo Run setup.bat first. & pause & exit /b 1)
 call .venv\Scripts\activate.bat
-pip install pyinstaller==6.22.3 || (pause & exit /b 1)
+REM Reinstall the pinned requirements too, so a build after 'git pull' uses the versions it was tested with.
+pip install -r requirements.txt pyinstaller==6.22.3 || (pause & exit /b 1)
 REM Build from the spec file (UPX off, hidden imports, icon) so settings stay in one place.
 pyinstaller --noconfirm Nexus.spec || (pause & exit /b 1)
 
 if defined SIGN_CERT_THUMBPRINT (
-    signtool sign /sha1 %SIGN_CERT_THUMBPRINT% /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\Nexus.exe || (echo Signing failed. & pause & exit /b 1)
+    signtool sign /sha1 "%SIGN_CERT_THUMBPRINT%" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\Nexus.exe" || (echo Signing failed. & pause & exit /b 1)
 ) else (
     echo Note: the exe is not code-signed. Set SIGN_CERT_THUMBPRINT to sign it.
 )
 
 set "DEST=%LOCALAPPDATA%\Programs\Nexus"
 if not exist "%DEST%" mkdir "%DEST%"
-copy /y dist\Nexus.exe "%DEST%\Nexus.exe" >nul || (echo Could not copy - is Nexus running? Close it and try again. & pause & exit /b 1)
+copy /y "dist\Nexus.exe" "%DEST%\Nexus.exe" >nul || (echo Could not copy - is Nexus running? Close it and try again. & pause & exit /b 1)
 
-powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs')+'\Nexus.lnk'); $s.TargetPath='%DEST%\Nexus.exe'; $s.WorkingDirectory='%DEST%'; $s.IconLocation='%DEST%\Nexus.exe,0'; $s.Save()"
+REM The folder is read from the environment (not pasted into the command), so a user name with an apostrophe works.
+powershell -NoProfile -Command "$d=$env:DEST; $s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs')+'\Nexus.lnk'); $s.TargetPath=$d+'\Nexus.exe'; $s.WorkingDirectory=$d; $s.IconLocation=$d+'\Nexus.exe,0'; $s.Save()"
 
 REM Remove the old RemoteVault program and Start Menu shortcut (the vault in %APPDATA% stays)
 set "OLD=%LOCALAPPDATA%\Programs\RemoteVault"

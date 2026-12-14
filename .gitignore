@@ -10,3 +10,12 @@ __pycache__/
 # built on macOS / Linux by build_native.sh
 remotevault/native/*.dylib
 remotevault/native/*.so
+
+# vault backups with a date added, and temporary files from an interrupted save
+*.rvault.bak.*
+.vault-*.tmp
+.vault-*.baktmp
+
+# OS clutter
+.DS_Store
+Thumbs.db

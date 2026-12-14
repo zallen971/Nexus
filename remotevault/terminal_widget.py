@@ -190,6 +190,17 @@ class TerminalWidget(QWidget):
         if not self._repaint_timer.isActive():
             self._repaint_timer.start()
 
+    def reset_modes(self):
+        """Before a new connection: put back the default terminal modes. The previous session
+        may have left bracketed paste on (which would skip the paste-and-run confirmation for
+        a shell that doesn't support it), application cursor keys, mouse reporting or the
+        full-screen alternate buffer of an editor that never got to exit."""
+        self.screen.reset_mode(1, 47, 1047, 1049, 1000, 1002, 1003, 1005, 1006, 2004, private=True)
+        self.screen.set_mode(7, 25, private=True)  # auto-wrap, visible cursor
+        self.screen.select_graphic_rendition(0)
+        self.screen.dirty.update(range(self.screen.lines))
+        self.update()
+
     def write_local(self, text: str):
         """Show a local status message (not sent to the server)."""
         self.feed(text.replace("\n", "\r\n").encode("utf-8"))

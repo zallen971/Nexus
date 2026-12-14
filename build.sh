@@ -54,7 +54,7 @@ else
 Type=Application
 Name=Nexus
 Comment=SSH, RDP and serial console connection manager with an encrypted vault
-Exec=$DEST/Nexus
+Exec="$DEST/Nexus"
 Icon=nexus
 Terminal=false
 Categories=Network;RemoteAccess;

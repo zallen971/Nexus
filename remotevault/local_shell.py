@@ -220,6 +220,7 @@ class LocalTab(QWidget):
             self.term.write_local(f"\x1b[31mNo shell found ({what}).\x1b[0m\n")
             return
         cols, rows = self.term.grid_size()
+        self.term.reset_modes()  # don't inherit modes from the last session
         sess = LocalSession(shell, cols, rows)
         self.session = sess
         # ignore signals from a shell this tab has already replaced

@@ -81,6 +81,7 @@ class SSHTab(QWidget):
         h, c = self.host, self.creds
         known = self.main.vault.get_known_host(h["host"], h["port"])
         cols, rows = self.term.grid_size()
+        self.term.reset_modes()  # don't inherit modes from the last session
         self.session = SSHSession(h["host"], h["port"], c["username"], c.get("password"),
                                   c.get("private_key"), c.get("key_passphrase"), known, cols, rows,
                                   legacy_algorithms=bool(h.get("ssh_legacy")))

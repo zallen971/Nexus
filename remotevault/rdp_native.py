@@ -30,7 +30,7 @@ from .secure_clipboard import holds_secret
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_PATH = os.path.join(HERE, "native", "librvrdp.dylib" if IS_MAC else "librvrdp.so")
-ABI_VERSION = 3
+ABI_VERSION = 4
 BUILD_HINT = ("run build_native.sh after 'brew install freerdp'" if IS_MAC
               else "install the FreeRDP 3 development package (e.g. freerdp3-dev) and run build_native.sh")
 
@@ -63,6 +63,7 @@ NORMAL_END = {"FREERDP_ERROR_SUCCESS", "FREERDP_ERROR_RPC_INITIATED_DISCONNECT",
 PAINT_CB = CFUNCTYPE(None, c_int, c_int, c_int, c_int)
 RESIZE_CB = CFUNCTYPE(None, c_int, c_int)
 STATE_CB = CFUNCTYPE(None, c_int)
+CERT_CHANGED, CERT_MISMATCH = 1, 2  # flags passed to the certificate callback
 VERIFY_CB = CFUNCTYPE(c_uint, c_char_p, c_int, c_char_p, c_char_p, c_char_p, c_char_p, c_int)
 CURSOR_CB = CFUNCTYPE(None, c_int, c_int, c_int, c_int, c_int, c_void_p)
 TEXT_CB = CFUNCTYPE(None, c_char_p)
@@ -201,6 +202,7 @@ class FreeRDPSession(QObject):
         self._dirty = None  # union of changed rects since the view last repainted
         self._dirty_lock = threading.Lock()
         self._cert_reply = None
+        self._cert_lock = threading.Lock()
         self.thread = None
         self.stopping = False
         self._cbs = _Callbacks(PAINT_CB(self._on_paint), RESIZE_CB(self._on_resize),
@@ -231,19 +233,25 @@ class FreeRDPSession(QObject):
     def _on_state(self, st):
         self.state.emit(st)
 
-    def _on_verify(self, host, port, cn, subject, issuer, fingerprint, changed):
-        if self.stopping:
-            return 0
+    def _on_verify(self, host, port, cn, subject, issuer, fingerprint, flags):
         reply = {"event": threading.Event(), "result": 0, "host": (host or b"").decode(errors="replace"),
                  "port": port, "common_name": (cn or b"").decode(errors="replace"),
                  "subject": (subject or b"").decode(errors="replace"),
                  "issuer": (issuer or b"").decode(errors="replace"),
-                 "fingerprint": (fingerprint or b"").decode(errors="replace"), "changed": bool(changed)}
-        self._cert_reply = reply
+                 "fingerprint": (fingerprint or b"").decode(errors="replace"),
+                 "changed": bool(flags & CERT_CHANGED), "mismatch": bool(flags & CERT_MISMATCH)}
+        with self._cert_lock:
+            if self.stopping:
+                return 0
+            self._cert_reply = reply
         self.cert_prompt.emit(reply)
-        reply["event"].wait()  # the UI thread answers (or stop() cancels)
+        # the UI thread answers; stop() cancels. The timeout is a backstop in case the
+        # question never gets shown (its tab was closed first).
+        while not reply["event"].wait(0.5):
+            if self.stopping:
+                break
         self._cert_reply = None
-        return int(reply["result"])
+        return 0 if self.stopping else int(reply["result"])
 
     def _on_cursor(self, kind, w, h, hx, hy, data):
         pixels = ctypes.string_at(data, w * h * 4) if (kind == CURSOR_IMAGE and data) else b""
@@ -274,10 +282,11 @@ class FreeRDPSession(QObject):
         self.finished.emit(int(code))
 
     def stop(self):
-        if self.stopping:
-            return
-        self.stopping = True
-        reply = self._cert_reply
+        with self._cert_lock:
+            if self.stopping:
+                return
+            self.stopping = True
+            reply = self._cert_reply
         if reply is not None:
             reply["result"] = 0
             reply["event"].set()
@@ -792,11 +801,19 @@ class NativeRDPTab(QWidget):
         self._show_message(f"{text}\n\nClick Reconnect to connect again.")
 
     def _on_cert_prompt(self, reply: dict):
+        if reply["event"].is_set():
+            return  # its session was stopped (tab closed, Reconnect) before this could be asked
         if reply["changed"]:
             icon, title = QMessageBox.Warning, "Server certificate has CHANGED"
             intro = (f"The certificate of {reply['host']} is different from the one you accepted "
                      "before. This can happen after the server is rebuilt or renewed, but it can "
                      "also mean someone is intercepting the connection.")
+        elif reply["mismatch"]:
+            icon, title = QMessageBox.Warning, "Certificate is for a different name"
+            intro = (f"{reply['host']} sent a certificate issued to a different name "
+                     f"({reply['common_name'] or 'unknown'}). This is common when you connect by IP "
+                     "address or a short name, but it can also mean you've reached a different "
+                     "computer than you meant to.")
         else:
             icon, title = QMessageBox.Question, "Unverified server certificate"
             intro = (f"{reply['host']} sent a certificate that this computer can't verify. This is "
@@ -807,11 +824,12 @@ class NativeRDPTab(QWidget):
         remember = box.addButton("Connect and remember", QMessageBox.AcceptRole)
         once = box.addButton("Connect once", QMessageBox.AcceptRole)
         cancel = box.addButton("Cancel", QMessageBox.RejectRole)
-        box.setDefaultButton(cancel if reply["changed"] else remember)
+        box.setDefaultButton(cancel if reply["changed"] or reply["mismatch"] else remember)
         box.exec()
         clicked = box.clickedButton()
         reply["result"] = 1 if clicked is remember else 2 if clicked is once else 0
-        self._log(f"certificate {'changed ' if reply['changed'] else ''}for {reply['host']}: "
+        what = "changed " if reply["changed"] else "name mismatch " if reply["mismatch"] else ""
+        self._log(f"certificate {what}for {reply['host']}: "
                   f"{['rejected', 'accepted and remembered', 'accepted once'][reply['result']]}")
         reply["event"].set()
 
