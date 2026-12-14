@@ -20,7 +20,7 @@ from __future__ import annotations
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
@@ -118,6 +118,8 @@ class RDPTab(QWidget):
         self._hinted = False
         self._resolution_tries = 0
         self._fullscreen = False
+        self._applied = None
+        self._seen_dpr = 1.0
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(300)
         self._poll_timer.timeout.connect(self._poll)
@@ -287,7 +289,6 @@ class RDPTab(QWidget):
         self.ax.show()
 
         o = self.opts
-        dpr = self.devicePixelRatioF() or 1.0
         w = max(800, min(8192, self.holder.width()))
         hgt = max(600, min(8192, self.holder.height()))
         username = c.get("username") or ""
@@ -333,7 +334,8 @@ class RDPTab(QWidget):
         self._hinted = False
         self._resolution_tries = 0
         self._fullscreen = False
-        self._scale = _scale_factors(dpr)
+        self._applied = None  # (width, height, scale) last sent to the server
+        self._seen_dpr = self.devicePixelRatioF() or 1.0
         self._connect_started = time.monotonic()
         err = self._call(ax, "Connect()")
         if err:
@@ -348,6 +350,8 @@ class RDPTab(QWidget):
             self._poll_timer.stop()
             return
         state = int(ax_get(ax, "Connected", 0) or 0)
+        if state == 1 and self._state == "connected" and self._dpr_changed():
+            self._resize_timer.start()
         if self._fullscreen and state == 1 and not bool(ax_get(ax, "FullScreen", False)):
             # left full screen (connection bar's restore button): fit the desktop to the tab again
             self._fullscreen = False
@@ -398,18 +402,43 @@ class RDPTab(QWidget):
         if self._state == "connected":
             self._resize_timer.start()
 
+    def event(self, e):
+        # Qt tells every widget when the window lands on a screen with another scale
+        if e.type() == QEvent.Type.DevicePixelRatioChange and self._state == "connected":
+            self._dpr_changed()
+            self._resize_timer.start()
+        return super().event(e)
+
+    def _dpr_changed(self) -> bool:
+        dpr = self.devicePixelRatioF() or 1.0
+        if abs(dpr - self._seen_dpr) < 0.01:
+            return False
+        self._seen_dpr = dpr
+        self._resolution_tries = 0
+        self._dynamic_ok = True  # worth trying again on the new screen
+        return True
+
+    def _send_display(self, w: int, hgt: int, dpr: float) -> str | None:
+        """Ask the server for a w x hgt desktop (device pixels) at the scale that suits dpr.
+        The scale is worked out each time, so moving to a screen with other scaling (or
+        changing it in Windows Settings) keeps text the right size."""
+        w, hgt = max(200, min(8192, int(w) & ~1)), max(200, min(8192, int(hgt)))  # even width
+        desk, dev = _scale_factors(dpr)
+        if (w, hgt, desk) == self._applied:
+            return None
+        err = self._call(self.ax, "UpdateSessionDisplaySettings(uint,uint,uint,uint,uint,uint,uint)",
+                         [w, hgt, 0, 0, 0, desk, dev])
+        if not err:
+            self._applied = (w, hgt, desk)
+        return err
+
     def _apply_resolution(self):
         if self._state != "connected" or self.ax is None or not self._dynamic_ok:
             return
         if self.window().isFullScreen() or bool(ax_get(self.ax, "FullScreen", False)):
             return
         dpr = self.devicePixelRatioF() or 1.0
-        w = int(self.holder.width() * dpr) & ~1  # width must be even
-        hgt = int(self.holder.height() * dpr)
-        w, hgt = max(200, min(8192, w)), max(200, min(8192, hgt))
-        desk, dev = self._scale
-        err = self._call(self.ax, "UpdateSessionDisplaySettings(uint,uint,uint,uint,uint,uint,uint)",
-                         [w, hgt, 0, 0, 0, desk, dev])
+        err = self._send_display(self.holder.width() * dpr, self.holder.height() * dpr, dpr)
         if err:
             # Fails until the logon has finished, and always on old servers: retry a few
             # times, then stay with smart sizing (scaled) for this session.
@@ -428,13 +457,10 @@ class RDPTab(QWidget):
         screen = (self.window().windowHandle().screen() if self.window().windowHandle() else None) \
             or self.screen()
         if screen is not None and self._dynamic_ok:
+            # that screen's own scale, which may differ from the one the tab connected on
             dpr = screen.devicePixelRatio() or 1.0
             size = screen.geometry().size()
-            w = int(size.width() * dpr) & ~1
-            hgt = int(size.height() * dpr)
-            desk, dev = self._scale
-            self._call(self.ax, "UpdateSessionDisplaySettings(uint,uint,uint,uint,uint,uint,uint)",
-                       [max(200, min(8192, w)), max(200, min(8192, hgt)), 0, 0, 0, desk, dev])
+            self._send_display(size.width() * dpr, size.height() * dpr, dpr)
         self._fullscreen = True
         ax_set(self.ax, "FullScreen", True)
 

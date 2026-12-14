@@ -331,7 +331,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_welcome())
         self.stack.addWidget(self.tabs)
 
-        split = QSplitter()
+        self.split = split = QSplitter()
         split.setHandleWidth(1)
         self.notes = NotesPanel(self.vault, self.vault.settings.get("font_family"))
         self.notes.setObjectName("sidebar")
@@ -350,6 +350,8 @@ class MainWindow(QMainWindow):
         split.setCollapsible(0, False)
         split.setSizes([300, 1020])
         self.setCentralWidget(split)
+        self._fs_tab = None       # an RDP tab shown full screen (macOS / Linux)
+        self._fs_restore = None   # what to put back when it leaves full screen
         self._build_toolbar()
         self._build_menus()
         self._build_statusbar()
@@ -534,6 +536,9 @@ class MainWindow(QMainWindow):
         act(s, "Reconnect", self._reconnect_current, "Ctrl+Shift+R")
         act(s, "Duplicate session", self._duplicate_current, "Ctrl+Shift+D")
         act(s, "Close tab", lambda: self.close_tab(self.tabs.currentIndex()), "Ctrl+Shift+W")
+        full = act(s, "Full screen (RDP)", self._toggle_fullscreen_current)
+        full.setShortcuts([QKeySequence("Ctrl+Shift+Return"), QKeySequence("Ctrl+Shift+Enter")])
+        self.addAction(full)  # still works while the menu bar is hidden in full screen
         # Cmd+Tab is the Mac's app switcher, so tabs cycle with Cmd+Shift+] / [ there
         act(s, "Next tab", lambda: self._cycle_tab(1), "Ctrl+Shift+]" if IS_MAC else "Ctrl+Tab")
         act(s, "Previous tab", lambda: self._cycle_tab(-1), "Ctrl+Shift+[" if IS_MAC else "Ctrl+Shift+Tab")
@@ -563,7 +568,8 @@ class MainWindow(QMainWindow):
             f"{tabs}\tNext / previous tab\n\n"
             f"In a terminal:\n{copy_paste}\tCopy / paste\nRight-click\tMenu\n"
             f"Shift+PgUp/PgDn\tScroll back\n{L('Ctrl')}+Wheel\tFont size\n"
-            f"{L('Ctrl+Shift+R')}\tReconnect\n{L('Ctrl+Shift+D')}\tDuplicate session\n{L('Ctrl+Shift+W')}\tClose tab"
+            f"{L('Ctrl+Shift+R')}\tReconnect\n{L('Ctrl+Shift+D')}\tDuplicate session\n{L('Ctrl+Shift+W')}\tClose tab\n"
+            f"{L('Ctrl+Shift+Enter')}\tRDP full screen / exit"
             + ("\n\nThe Control key goes to the shell (Control+C, Control+R...)." if IS_MAC else "")))
 
     def _open_rdp_log(self):
@@ -936,7 +942,62 @@ class MainWindow(QMainWindow):
         self.tabs.setTabIcon(i, protocol_icon(tab.protocol, "connected" if connected else "offline"))
         self.tabs.setTabToolTip(i, f"{tab.host['name']} - {'connected' if connected else 'not connected'}")
 
+    # ----------------------------------------------------------- full screen
+    def _toggle_fullscreen_current(self):
+        if self._fs_tab is not None:
+            self._fs_tab.leave_fullscreen()
+            return
+        w = self.tabs.currentWidget()
+        if isinstance(w, RDP_TABS) and w.is_connected:
+            w.go_fullscreen()
+
+    def enter_tab_fullscreen(self, tab):
+        """Fill the screen with one RDP tab: hide everything else in the window."""
+        if self._fs_tab is not None:
+            self.exit_tab_fullscreen()
+        chrome = [self.side, self.split.handle(1), self.statusBar(), self.tabs.tabBar(),
+                  *(t for t in self.findChildren(QToolBar) if t.parent() is self)]
+        if not IS_MAC:  # the Mac menu bar is at the top of the screen, not in the window
+            chrome.append(self.menuBar())
+        self._fs_restore = {
+            "hidden": [w for w in chrome if w.isVisible()],
+            "maximized": self.isMaximized(),
+            "fullscreen": self.isFullScreen(),
+        }
+        for w in self._fs_restore["hidden"]:
+            w.hide()
+        self._fs_tab = tab
+        self.showFullScreen()
+
+    def exit_tab_fullscreen(self):
+        tab, self._fs_tab = self._fs_tab, None
+        if tab is None:
+            return
+        r, self._fs_restore = self._fs_restore or {}, None
+        if not r.get("fullscreen") and self.isFullScreen():
+            self.showMaximized() if r.get("maximized") else self.showNormal()
+        for w in r.get("hidden", []):
+            w.show()
+        try:
+            tab.fullscreen_ended()
+        except RuntimeError:
+            pass  # the tab was already deleted
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        # left full screen some other way (the green button or the window menu on a Mac,
+        # the window manager on Linux): put the window's chrome back
+        if e.type() == QEvent.Type.WindowStateChange and self._fs_tab is not None \
+                and not self.isFullScreen():
+            QTimer.singleShot(0, self._check_fullscreen_left)
+
+    def _check_fullscreen_left(self):
+        if self._fs_tab is not None and not self.isFullScreen():
+            self.exit_tab_fullscreen()
+
     def _tab_changed(self, idx):
+        if self._fs_tab is not None and self.tabs.widget(idx) is not self._fs_tab:
+            self.exit_tab_fullscreen()  # e.g. Ctrl+Shift+Tab: show the other tab normally
         if idx < 0:
             self.stack.setCurrentIndex(0)
             return
@@ -954,6 +1015,8 @@ class MainWindow(QMainWindow):
             question = f"Close {w.host['name']}?" if isinstance(w, LocalTab) else f"Disconnect from {w.host['name']}?"
             if w.is_connected and QMessageBox.question(self, "Close session", question) != QMessageBox.Yes:
                 return
+            if w is self._fs_tab:
+                self.exit_tab_fullscreen()
             w.close_session()
         self.tabs.removeTab(idx)
         w.deleteLater()

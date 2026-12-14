@@ -14,15 +14,16 @@ from __future__ import annotations
 import ctypes
 import os
 import threading
+import time
 from ctypes import CFUNCTYPE, POINTER, Structure, c_char_p, c_int, c_uint, c_void_p
 
-from PySide6.QtCore import QObject, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMenu, QMessageBox, QPushButton, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
-from .platform_utils import IS_MAC, IS_WINDOWS, rdp_log as log
+from .platform_utils import IS_MAC, IS_WINDOWS, rdp_log as log, shortcut_label
 from .rdp import DEFAULT_RDP_OPTIONS
 from .rdp_tab import _scale_factors
 from .theme import C, line_icon
@@ -577,6 +578,50 @@ class RDPView(QWidget):
 
 
 # ----------------------------------------------------------------------------- tab
+FULLSCREEN_KEY = "Ctrl+Shift+Return"  # Cmd+Shift+Return on a Mac (Qt maps Ctrl to Cmd)
+
+
+class FullScreenBar(QWidget):
+    """A small bar that drops down from the top edge in full screen (like the Remote Desktop
+    connection bar): the host name, Exit full screen and Disconnect. It floats over the
+    remote desktop, so showing it doesn't resize the desktop."""
+
+    def __init__(self, tab: "NativeRDPTab", parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("fsBar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(f"#fsBar {{ background: {C['surface']}; border: 1px solid {C['border']};"
+                           " border-top: none; border-bottom-left-radius: 8px;"
+                           " border-bottom-right-radius: 8px; }")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 4, 6, 6)
+        lay.setSpacing(6)
+        self.title = QLabel(tab.host.get("name", ""))
+        self.title.setStyleSheet("font-weight: 600;")
+        lay.addWidget(self.title)
+        self.hint = QLabel(shortcut_label(FULLSCREEN_KEY.replace("Return", "Enter")))
+        self.hint.setStyleSheet(f"color: {C['muted']};")
+        lay.addWidget(self.hint)
+        keys = QToolButton()
+        keys.setText("Send keys")
+        keys.setPopupMode(QToolButton.InstantPopup)
+        keys.setMenu(tab.btn_keys.menu())
+        exit_btn = QPushButton(line_icon("fullscreen", C["text"], 14), " Exit full screen")
+        exit_btn.clicked.connect(tab.leave_fullscreen)
+        disc = QPushButton(line_icon("power", C["text"], 14), " Disconnect")
+        disc.clicked.connect(tab.close_session)
+        for b in (keys, exit_btn, disc):
+            b.setFocusPolicy(Qt.NoFocus)  # keyboard stays with the remote desktop
+            lay.addWidget(b)
+        self.hide()
+
+    def place(self):
+        self.adjustSize()
+        p = self.parentWidget()
+        self.move(max(0, (p.width() - self.width()) // 2), 0)
+        self.raise_()
+
+
 class NativeRDPTab(QWidget):
     """Same interface as rdp_tab.RDPTab, used by the main window on macOS and Linux."""
 
@@ -587,6 +632,8 @@ class NativeRDPTab(QWidget):
         self.main, self.host, self.creds = main, host, creds
         self._typed_pw: str | None = None
         self._fullscreen = False
+        self._fs_reveal_until = 0.0  # show the full-screen bar until then, wherever the mouse is
+        self._fs_away_since = None
         self.opts = dict(DEFAULT_RDP_OPTIONS, **(host.get("rdp") or {}))
         self.session: FreeRDPSession | None = None
         self._state = "idle"  # idle | connecting | connected | disconnected
@@ -602,7 +649,7 @@ class NativeRDPTab(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        bar = QWidget()
+        self.bar = bar = QWidget()
         bar.setObjectName("rdpbar")
         bar.setAttribute(Qt.WA_StyledBackground, True)
         bl = QHBoxLayout(bar)
@@ -624,6 +671,7 @@ class NativeRDPTab(QWidget):
                        lambda: self.view.send_keys(SC_LCTRL, SC_LSHIFT, SC_ESC))
         self.btn_keys.setMenu(keys)
         self.btn_full = QPushButton(line_icon("fullscreen", C["text"], 14), " Full screen")
+        self.btn_full.setToolTip(shortcut_label(f"Show only the remote desktop ({FULLSCREEN_KEY.replace('Return', 'Enter')})"))
         self.btn_full.clicked.connect(self.go_fullscreen)
         self.btn_conn = QPushButton(line_icon("power", C["text"], 14), " Disconnect")
         self.btn_conn.clicked.connect(self._toggle_connection)
@@ -633,7 +681,8 @@ class NativeRDPTab(QWidget):
         lay.addWidget(bar)
 
         self.holder = QWidget()
-        self.holder.setStyleSheet("background: #000;")
+        self.holder.setObjectName("rdpHolder")
+        self.holder.setStyleSheet("#rdpHolder { background: #000; }")  # not its children (the full-screen bar)
         self.holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.hl = QVBoxLayout(self.holder)
         self.hl.setContentsMargins(0, 0, 0, 0)
@@ -646,6 +695,10 @@ class NativeRDPTab(QWidget):
         self.message.setObjectName("rdpMessage")
         self.hl.addWidget(self.message)
         lay.addWidget(self.holder, 1)
+        self.fs_bar = FullScreenBar(self, self.holder)
+        self._fs_timer = QTimer(self)
+        self._fs_timer.setInterval(150)
+        self._fs_timer.timeout.connect(self._fs_track_mouse)
 
         QApplication.clipboard().dataChanged.connect(self._local_clipboard_changed)
         self._set_state("idle", "")
@@ -668,6 +721,8 @@ class NativeRDPTab(QWidget):
         self.btn_conn.setText(" Disconnect" if state in ("connecting", "connected") else " Reconnect")
         self.btn_full.setEnabled(state == "connected")
         self.btn_keys.setEnabled(state == "connected")
+        if state != "connected" and self._fullscreen:
+            self.leave_fullscreen()  # show the message (and Reconnect) in the normal window
         if self.main is not None:
             self.main.set_tab_state(self, connected=(state == "connected"))
 
@@ -738,7 +793,7 @@ class NativeRDPTab(QWidget):
 
         self.session = s
         self._user_stopped = False
-        self._sent_size = (w, hh)
+        self._sent_size = ((w, hh), desk)
         s.state.connect(self._on_state)
         s.finished.connect(lambda code, sess=s: self._on_finished(sess, code))
         s.cert_prompt.connect(self._on_cert_prompt)
@@ -857,34 +912,106 @@ class NativeRDPTab(QWidget):
         super().resizeEvent(e)
         if self._state == "connected":
             self._resize_timer.start()
+        if self.fs_bar.isVisible():
+            self.fs_bar.place()
+
+    def event(self, e):
+        # the window moved to a screen with other scaling: same size in points, but a
+        # different number of pixels and a different text size for the remote desktop
+        if e.type() == QEvent.Type.DevicePixelRatioChange and self._state == "connected":
+            self._resize_timer.start()
+        return super().event(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # backup for the event above: also follow the window to another screen
+        handle = self.window().windowHandle()
+        if handle is not None and handle is not getattr(self, "_watched_window", None):
+            self._watched_window = handle
+            handle.screenChanged.connect(self._screen_changed)
+
+    def _screen_changed(self, _screen):
+        if self._state == "connected":
+            self._resize_timer.start()
 
     def _apply_resolution(self):
         if self._state != "connected" or self.session is None:
             return
         size = self._desktop_size()
-        if size == self._sent_size and size == self.view.frame_size:
-            return
         desk, dev = _scale_factors(self.devicePixelRatioF() or 1.0)
-        self._sent_size = size
+        if (size, desk) == self._sent_size and size == self.view.frame_size:
+            return
+        self._sent_size = (size, desk)
         self.session.request_resize(size[0], size[1], desk, dev)
         self._log(f"resolution -> {size[0]}x{size[1]} @ {desk}%")
 
     # ---------------------------------------------------------------- misc
     def go_fullscreen(self):
+        """Show only the remote desktop, filling the screen: the main window hides its
+        sidebar, toolbar, tabs and status bar, and this tab hides its own bar. Move the
+        mouse to the top edge for a bar with Exit full screen, or press Ctrl+Shift+Enter
+        (Cmd+Shift+Enter on a Mac)."""
         if self._fullscreen:
             self.leave_fullscreen()
             return
-        self.window().showFullScreen()
+        if self._state != "connected":
+            return
         self._fullscreen = True
+        if self.main is not None and hasattr(self.main, "enter_tab_fullscreen"):
+            self.main.enter_tab_fullscreen(self)
+        else:
+            self.window().showFullScreen()
+        self.bar.hide()
         self.btn_full.setText(" Exit full screen")
+        self._fs_reveal_until = time.monotonic() + 3.0  # show how to get out, briefly
+        self._fs_away_since = None
+        self.fs_bar.place()
+        self.fs_bar.show()
+        self._fs_timer.start()
         self.view.setFocus()
 
     def leave_fullscreen(self):
         if not self._fullscreen:
             return
+        if self.main is not None and getattr(self.main, "_fs_tab", None) is self:
+            self.main.exit_tab_fullscreen()  # calls fullscreen_ended()
+        else:
+            if self.main is None or not hasattr(self.main, "exit_tab_fullscreen"):
+                self.window().showNormal()
+            self.fullscreen_ended()
+
+    def fullscreen_ended(self):
+        """The main window is back to normal: put this tab's own bar back."""
         self._fullscreen = False
-        self.window().showNormal()
+        self._fs_timer.stop()
+        self.fs_bar.hide()
+        self.bar.show()
         self.btn_full.setText(" Full screen")
+        if self._state == "connected":
+            self.view.setFocus()
+
+    def _fs_track_mouse(self):
+        """Drop the bar down while the mouse is at the top edge or over the bar."""
+        if not self._fullscreen:
+            self._fs_timer.stop()
+            return
+        pos = self.holder.mapFromGlobal(QCursor.pos())
+        inside = 0 <= pos.x() < self.holder.width()
+        bar = self.fs_bar
+        near_bar = bar.isVisible() and bar.geometry().adjusted(-40, 0, 40, 40).contains(pos)
+        if (inside and 0 <= pos.y() <= 2) or near_bar or time.monotonic() < self._fs_reveal_until:
+            self._fs_away_since = None
+            if not bar.isVisible():
+                bar.place()
+                bar.show()
+        elif bar.isVisible():
+            # hide once the mouse has been away for a moment, so it doesn't flicker
+            now = time.monotonic()
+            if self._fs_away_since is None:
+                self._fs_away_since = now
+            elif now - self._fs_away_since > 0.6:
+                bar.hide()
+                self._fs_away_since = None
 
     def forget_secrets(self):
         """Called before the vault locks: drop the password this tab holds in memory.
