@@ -1,7 +1,8 @@
 """A VT100/xterm terminal widget built on pyte, rendered with QPainter."""
 from __future__ import annotations
 
-from collections import deque
+import re
+from collections import OrderedDict, deque
 
 import pyte
 from pyte.screens import StaticDefaultDict
@@ -65,11 +66,113 @@ def sanitize_paste(text: str) -> str:
                    if ch in "\t\n" or not (ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f))
 
 
+# ------------------------------------------------------------ compact scrollback
+_styles: dict = {}  # interned "style only" Chars (data=""), shared by every compact row
+_expanded: OrderedDict = OrderedDict()  # CompactRow -> its cells, for rows on screen lately
+_EXPANDED_MAX = 400
+
+
+class CompactRow:
+    """A scrollback line stored as text plus style runs: about 1/50 of the memory of pyte's
+    dict of Char tuples (5,000 lines of a wide terminal took over 100 MB). Rows that are
+    drawn get expanded again, and a small cache keeps the recently drawn ones."""
+    __slots__ = ("data", "runs", "__weakref__")
+
+    def __init__(self, row, columns: int, default_char):
+        cells = [row.get(x, default_char) for x in range(columns)]
+        while cells and cells[-1] == default_char:
+            cells.pop()  # trailing blanks come back from get() as the default char
+        datas = [c.data for c in cells]
+        # one string when every cell holds one character (almost always); a tuple keeps
+        # wide-character placeholders ("") and combining marks
+        self.data = "".join(datas) if all(len(d) == 1 for d in datas) else tuple(datas)
+        runs, last = [], None
+        for x, c in enumerate(cells):
+            style = c._replace(data="")
+            if style != last:
+                runs.append((x, _styles.setdefault(style, style)))
+                last = style
+        self.runs = tuple(runs)
+
+    def _cells(self) -> dict:
+        cells = _expanded.get(self)
+        if cells is not None:
+            _expanded.move_to_end(self)
+            return cells
+        cells, runs, data = {}, self.runs, self.data
+        for i, (start, style) in enumerate(runs):
+            end = runs[i + 1][0] if i + 1 < len(runs) else len(data)
+            for x in range(start, end):
+                cells[x] = style._replace(data=data[x])
+        _expanded[self] = cells
+        if len(_expanded) > _EXPANDED_MAX:
+            _expanded.popitem(last=False)
+        return cells
+
+    def get(self, x, default=None):
+        return self._cells().get(x, default)
+
+
+# OSC sequences (ESC ] ... BEL / ESC \ / ST) set window titles. pyte collects one until its
+# terminator, so an unterminated one (a binary file shown with cat, or a hostile server)
+# would swallow all later output and grow without limit. OscGuard ends one after OSC_MAX
+# bytes, the way other terminals do.
+OSC_MAX = 4096
+_OSC_START = re.compile(rb"\x1b\]|\xc2\x9d")      # ESC ]  or the C1 OSC character
+_OSC_END = re.compile(rb"\x07|\x1b\\|\xc2\x9c")     # BEL, ESC \  or the C1 ST character
+
+
+class OscGuard:
+    """Watches the byte stream for OSC sequences and ends any that run past OSC_MAX bytes."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.in_osc = False
+        self.length = 0
+        self.tail = b""  # last byte of the previous chunk if it may start a split marker
+
+    def filter(self, data: bytes) -> bytes:
+        out, pos, i, n = [], 0, 0, len(data)
+        if self.tail and data:  # a marker split between two chunks
+            pair = self.tail + data[:1]
+            if not self.in_osc and pair in (b"\x1b]", b"\xc2\x9d") and data[1:2] not in (b"R", b"P"):
+                self.in_osc, self.length, i = True, 0, 1
+            elif self.in_osc and pair in (b"\x1b\\", b"\xc2\x9c"):
+                self.in_osc, i = False, 1
+        while i < n:
+            if not self.in_osc:
+                m = _OSC_START.search(data, i)
+                if m is None:
+                    break
+                i = m.end()
+                if data[i:i + 1] not in (b"R", b"P"):  # ESC ] R / P (palette) has no terminator
+                    self.in_osc, self.length = True, 0
+                continue
+            limit = i + max(0, OSC_MAX - self.length)
+            m = _OSC_END.search(data, i)
+            if m is not None and m.start() < limit:
+                self.in_osc, i = False, m.end()
+            elif n > limit:
+                out += [data[pos:limit], b"\x07"]  # too long: end it here
+                pos = i = limit
+                self.in_osc = False
+            else:
+                self.length += n - i
+                i = n
+        out.append(data[pos:])
+        self.tail = data[-1:] if data[-1:] in (b"\x1b", b"\xc2") else b""
+        return b"".join(out)
+
+
 class TermScreen(pyte.Screen):
     """pyte Screen with scrollback and alternate-screen support (vim, less, htop...)."""
 
     def __init__(self, columns: int, lines: int, scrollback: int = 5000):
         self.scrollback: deque = deque(maxlen=scrollback)
+        self.pushed = 0   # lines added to scrollback so far (the view follows its content)
+        self.dropped = 0  # lines that fell off the front of a full scrollback
         self._alt = None
         self.on_reply = None  # callable(str) for DA/DSR replies
         super().__init__(columns, lines)
@@ -85,7 +188,11 @@ class TermScreen(pyte.Screen):
     def index(self) -> None:
         top, bottom = self.margins or (0, self.lines - 1)
         if self._alt is None and top == 0 and self.cursor.y == bottom:
-            self.scrollback.append(self.buffer[top])
+            sb = self.scrollback
+            if sb.maxlen is not None and len(sb) == sb.maxlen:
+                self.dropped += 1
+            sb.append(CompactRow(self.buffer[top], self.columns, self.default_char))
+            self.pushed += 1
         super().index()
 
     def _copy_buffer(self):
@@ -136,6 +243,10 @@ class TerminalWidget(QWidget):
         self.screen = TermScreen(80, 24, scrollback)
         self.screen.on_reply = lambda s: self.send_bytes.emit(s.encode("utf-8"))
         self.stream = pyte.ByteStream(self.screen)
+        self.osc_guard = OscGuard()
+        self._seen_pushed = self._seen_dropped = 0
+        self._wheel_rest = 0  # wheel movement too small to act on yet (trackpads)
+        self._zoom_rest = 0
         self.scroll_offset = 0
         self._sel_start = None  # (abs_line, col)
         self._sel_end = None
@@ -183,7 +294,8 @@ class TerminalWidget(QWidget):
 
     # -------------------------------------------------------------- data in
     def feed(self, data: bytes):
-        self.stream.feed(data)
+        self.stream.feed(self.osc_guard.filter(data))
+        self._follow_scrollback()
         if self.screen.title != self._last_title:
             self._last_title = self.screen.title
             self.title_changed.emit(self._last_title)
@@ -198,8 +310,26 @@ class TerminalWidget(QWidget):
         self.screen.reset_mode(1, 47, 1047, 1049, 1000, 1002, 1003, 1005, 1006, 2004, private=True)
         self.screen.set_mode(7, 25, private=True)  # auto-wrap, visible cursor
         self.screen.select_graphic_rendition(0)
+        # a fresh parser too: the last session may have ended part-way through a sequence
+        self.stream = pyte.ByteStream(self.screen)
+        self.osc_guard.reset()
         self.screen.dirty.update(range(self.screen.lines))
         self.update()
+
+    def _follow_scrollback(self):
+        """Keep a scrolled-back view and the selection on the same text while output arrives."""
+        scr = self.screen
+        pushed, dropped = scr.pushed - self._seen_pushed, scr.dropped - self._seen_dropped
+        self._seen_pushed, self._seen_dropped = scr.pushed, scr.dropped
+        if pushed and self.scroll_offset:
+            self.scroll_offset = min(len(scr.scrollback), self.scroll_offset + pushed)
+        if dropped and self._sel_start is not None:
+            (l1, c1), (l2, c2) = self._sel_start, self._sel_end
+            if max(l1, l2) - dropped < 0:
+                self._sel_start = self._sel_end = None  # the selected text is gone
+            else:
+                self._sel_start = (max(0, l1 - dropped), c1 if l1 >= dropped else 0)
+                self._sel_end = (max(0, l2 - dropped), c2 if l2 >= dropped else 0)
 
     def write_local(self, text: str):
         """Show a local status message (not sent to the server)."""
@@ -258,7 +388,7 @@ class TerminalWidget(QWidget):
             y = vy * ch
             x = 0
             while x < cols:
-                c = line.get(x, default_char) if isinstance(line, dict) else line[x]
+                c = line.get(x, default_char)
                 sel = rng is not None and self._is_selected(abs_line, x, rng)
                 style = (c.fg, c.bg, c.bold, c.italics, c.underscore, c.reverse, c.strikethrough, sel)
                 # Collect a run of cells with the same style
@@ -466,18 +596,29 @@ class TerminalWidget(QWidget):
         self.update()
 
     def wheelEvent(self, e):
-        steps = e.angleDelta().y() / 120
+        # A mouse wheel notch is 120; trackpads send many small amounts. Keep what's left
+        # over between events, so slow trackpad scrolling moves too: 3 lines per notch.
+        delta = e.angleDelta().y()
         if e.modifiers() & Qt.ControlModifier:
-            size = self.font_normal.pointSize() + (1 if steps > 0 else -1)
-            self.set_font(self.font_normal.family(), max(6, min(40, size)))
+            self._zoom_rest += delta
+            steps = int(self._zoom_rest / 120)
+            if steps:
+                self._zoom_rest -= steps * 120
+                size = self.font_normal.pointSize() + steps
+                self.set_font(self.font_normal.family(), max(6, min(40, size)))
             return
+        self._wheel_rest += delta
+        lines = int(self._wheel_rest / 40)
+        if not lines:
+            return
+        self._wheel_rest -= lines * 40
         if self.screen.in_alt and self.active:
             # full-screen apps (less, vim): translate wheel to arrow keys
-            seq = ("\x1bOA" if MODE_APP_CURSOR in self.screen.mode else "\x1b[A") if steps > 0 else \
+            seq = ("\x1bOA" if MODE_APP_CURSOR in self.screen.mode else "\x1b[A") if lines > 0 else \
                   ("\x1bOB" if MODE_APP_CURSOR in self.screen.mode else "\x1b[B")
-            self._send(seq * int(abs(steps) * 3))
+            self._send(seq * abs(lines))
         else:
-            self.scroll_by(int(steps * 3))
+            self.scroll_by(lines)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:

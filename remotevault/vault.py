@@ -25,7 +25,7 @@ import tempfile
 import time
 import uuid
 
-from .platform_utils import app_data_dir, default_mono_font
+from .platform_utils import app_data_dir, default_mono_font, make_private_dir
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -264,8 +264,8 @@ class Vault:
         blob = dict(self._header, nonce=_b64e(nonce), ciphertext=_b64e(ct))
 
         folder = os.path.dirname(os.path.abspath(self.path))
-        os.makedirs(folder, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".vault-", suffix=".tmp", dir=folder)
+        make_private_dir(folder)
+        fd, tmp = tempfile.mkstemp(prefix=".vault-", suffix=".tmp", dir=folder)  # mode 600
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(blob, f, indent=1)
@@ -474,8 +474,8 @@ class InstanceLock:
         self._f = None
 
     def acquire(self) -> bool:
-        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-        f = open(self.path, "a+b")
+        make_private_dir(os.path.dirname(os.path.abspath(self.path)))
+        f = os.fdopen(os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600), "a+b")
         try:
             if sys.platform == "win32":
                 import msvcrt

@@ -224,9 +224,11 @@ class LocalTab(QWidget):
         sess = LocalSession(shell, cols, rows)
         self.session = sess
         # ignore signals from a shell this tab has already replaced
-        sess.data_received.connect(lambda d: self.term.feed(d) if sess is self.session else None)
-        sess.connected.connect(lambda: self._on_connected() if sess is self.session else None)
-        sess.closed.connect(lambda r: self._on_closed(r) if sess is self.session else None)
+        # bound methods (not lambdas), so Qt disconnects them when the tab is deleted and a
+        # closed tab's terminal and scrollback can be freed
+        sess.data_received.connect(self._session_data)
+        sess.connected.connect(self._session_connected)
+        sess.closed.connect(self._session_closed)
         self.main.set_tab_state(self, connected=False)
         sess.start()
 
@@ -237,6 +239,19 @@ class LocalTab(QWidget):
     def _resize(self, cols, rows):
         if self.session:
             self.session.resize(cols, rows)
+
+    # signals from the session; ignore ones from a session this tab has already replaced
+    def _session_data(self, data: bytes):
+        if self.sender() is self.session:
+            self.term.feed(data)
+
+    def _session_connected(self):
+        if self.sender() is self.session:
+            self._on_connected()
+
+    def _session_closed(self, reason: str):
+        if self.sender() is self.session:
+            self._on_closed(reason)
 
     def _on_connected(self):
         self.term.active = True

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QVBoxLayout, QWidget)
 
 from .terminal_widget import TerminalWidget
-from .platform_utils import serial_port_example, serial_port_word
+from .platform_utils import IS_WINDOWS, serial_port_example, serial_port_word
 from .theme import C, line_icon, set_variant
 from .flow import InputWriter, OutputGate
 from .vault import VaultError
@@ -115,14 +115,17 @@ class SerialSession(QObject):
             self._after.finished.wait(3)
             self._after = None
         c = self.cfg
+        # Windows opens COM ports exclusively by itself; on macOS / Linux ask for a lock, so a
+        # second tab (or another program that locks ports) can't share the cable and split the input
+        extra = {"exclusive": True} if not IS_WINDOWS and "://" not in self.port else {}
         try:
             ser = serial.serial_for_url(
                 self.port, baudrate=int(c["baud"]), bytesize=int(c["bytesize"]), parity=c["parity"],
                 stopbits=float(c["stopbits"]) if float(c["stopbits"]) == 1.5 else int(c["stopbits"]),
-                rtscts=c["flow"] == "rtscts", xonxoff=c["flow"] == "xonxoff", timeout=0.1)
+                rtscts=c["flow"] == "rtscts", xonxoff=c["flow"] == "xonxoff", timeout=0.1, **extra)
         except Exception as e:  # noqa: BLE001
             msg = str(e)
-            if "denied" in msg.lower() or "busy" in msg.lower():
+            if any(w in msg.lower() for w in ("denied", "busy", "exclusively lock")):
                 msg = (f"{self.port} is in use by another program (PuTTY, another tab, "
                        f"a vendor tool...). Close it and reconnect.")
             elif "could not open port" in msg.lower() or "filenotfound" in msg.lower():
@@ -370,9 +373,11 @@ class SerialTab(QWidget):
         self.term.reset_modes()  # don't inherit modes from the last session
         sess = SerialSession(self.port, self.cfg, after=self.session)
         self.session = sess
-        sess.data_received.connect(lambda d: self.term.feed(d) if sess is self.session else None)
-        sess.connected.connect(lambda: self._on_connected() if sess is self.session else None)
-        sess.closed.connect(lambda r: self._on_closed(r) if sess is self.session else None)
+        # bound methods (not lambdas), so Qt disconnects them when the tab is deleted and a
+        # closed tab's terminal and scrollback can be freed
+        sess.data_received.connect(self._session_data)
+        sess.connected.connect(self._session_connected)
+        sess.closed.connect(self._session_closed)
         scr = self.term.screen
         row = scr.buffer[scr.cursor.y]
         busy = scr.cursor.x or any(row[x].data.strip() for x in range(scr.columns))
@@ -407,6 +412,19 @@ class SerialTab(QWidget):
             except VaultError:
                 pass  # not remembered; this connection still uses the chosen port
         return True
+
+    # signals from the session; ignore ones from a session this tab has already replaced
+    def _session_data(self, data: bytes):
+        if self.sender() is self.session:
+            self.term.feed(data)
+
+    def _session_connected(self):
+        if self.sender() is self.session:
+            self._on_connected()
+
+    def _session_closed(self, reason: str):
+        if self.sender() is self.session:
+            self._on_closed(reason)
 
     def _on_connected(self):
         self.term.active = True

@@ -42,6 +42,37 @@ def app_data_dir() -> str:
     return path
 
 
+def make_private_dir(path: str) -> None:
+    """Create a folder only you can open (macOS / Linux: mode 700). Nexus's own data folder
+    is also tightened if it already exists; a folder you chose yourself (--vault, maybe a
+    synced folder) is left as it is. Windows already keeps %APPDATA% per user."""
+    path = os.path.abspath(path)
+    if IS_WINDOWS:
+        os.makedirs(path, exist_ok=True)
+        return
+    if not os.path.isdir(path):
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        os.chmod(path, 0o700)  # makedirs' mode is reduced by the umask; be sure
+    elif path == os.path.abspath(app_data_dir()):
+        try:
+            if os.stat(path).st_mode & 0o077:
+                os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+
+def open_private(path: str, mode: str = "a"):
+    """open() for a file only you can read (mode 600 on macOS / Linux), even if it already existed."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if "a" in mode else os.O_TRUNC)
+    fd = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o600)
+    if not IS_WINDOWS:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+    return os.fdopen(fd, mode, encoding=None if "b" in mode else "utf-8")
+
+
 # ------------------------------------------------------------------------ fonts
 def default_mono_font() -> str:
     if IS_WINDOWS:
@@ -103,10 +134,10 @@ def rdp_log(msg: str) -> None:
     """Append a line to the RDP diagnostics log (no passwords are ever written)."""
     try:
         p = rdp_log_path()
-        os.makedirs(os.path.dirname(p), exist_ok=True)
+        make_private_dir(os.path.dirname(p))
         if os.path.exists(p) and os.path.getsize(p) > 512_000:
             os.replace(p, p + ".old")
-        with open(p, "a", encoding="utf-8") as f:
+        with open_private(p, "a") as f:  # host names and users: not for other accounts
             f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
     except OSError:
         pass

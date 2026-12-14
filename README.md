@@ -65,16 +65,19 @@ Copy `vault.rvault` from one computer to the other (see **Vault file** below for
 | Keys | Action |
 |---|---|
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also right-click menu, middle-click paste) |
-| Shift+PgUp / PgDn, mouse wheel | Scrollback |
+| Shift+PgUp / PgDn, mouse wheel, trackpad | Scrollback |
 | Ctrl+mouse wheel | Font size |
 | Ctrl+Shift+R / D / W | Reconnect / duplicate / close tab |
 | Enter (after disconnect) | Reconnect |
 
 All app shortcuts use Ctrl+Shift (Cmd+Shift on a Mac) so normal shell keys (Ctrl+C, Ctrl+L, Ctrl+R...) go to the server.
 
+Each tab keeps 5,000 lines of scrollback, stored compactly (a few MB even for wide windows). While you're scrolled back, new output doesn't move what you're reading, and a selection stays on the same text. Window titles sent by the server are capped at 4 KB, so a program that starts one and never finishes it can't swallow the rest of the output.
+
 ## Security design
 
 - **Vault file**: `%APPDATA%\Nexus\vault.rvault` on Windows, `~/Library/Application Support/Nexus/vault.rvault` on a Mac, `~/.config/Nexus/vault.rvault` on Linux (plus one `.bak` of the previous save). Nexus was called RemoteVault before: if your vault is still in a `RemoteVault` folder in the same place, it keeps opening from there, and nothing needs moving. Help > About shows the vault file in use. Use `run.bat --vault D:\path\file.rvault` (or `./run.sh --vault /path/file.rvault`) to use another location. Saves never leave the vault file missing, even after a crash part-way through. If a save fails (disk full, no permission, file locked by a sync tool), Nexus says so and the change is undone, so what you see always matches the file and trying again can't create duplicates. If the vault file is ever missing but the `.bak` exists, Nexus offers to restore it.
+- **Data folder** (macOS / Linux): Nexus's own folder, the RDP log (`rdp.log`, which names hosts and users) and the lock file are readable only by you, and a folder Nexus creates for `--vault` is too. A folder you made yourself (for example a synced one) is left as it is; the vault file in it is still only readable by you. On Windows these live in your own `%APPDATA%`.
 - **One copy at a time**: only one copy of the app can open a given vault, so two copies can't overwrite each other's changes.
 - **Encryption**: AES-256-GCM. Key derived from the master password with scrypt (N=2^17, r=8, p=1, random salt). KDF settings are authenticated, so tampering is detected, and a vault whose KDF settings are outside the expected range is refused. A new random nonce is used on every save.
 - **Master password**: at least 12 characters, with a strength meter when you create or change it. If your current one is shorter, you'll get a reminder after unlocking. Changing it also re-encrypts the `.bak` copy, so the old password can't open either file. If the new vault can't be saved, the old password stays in use.
@@ -98,6 +101,7 @@ All app shortcuts use Ctrl+Shift (Cmd+Shift on a Mac) so normal shell keys (Ctrl
 - Windows uses the built-in pseudo console (ConPTY, Windows 10 1809 or newer). macOS and Linux use a normal pseudo-terminal; on a Mac the shell is a login shell, like Terminal.app, so your usual PATH and profile apply. No extra software is needed on any OS.
 - The **Shell** picker at the top of the tab switches between the shells found on the computer: Command Prompt, Windows PowerShell and PowerShell 7 on Windows; your login shell, then zsh, bash, fish and PowerShell if installed, elsewhere. Switching closes the current shell in that tab. The last shell you picked becomes the default.
 - Shells start in your user folder. If a shell exits, press Enter (or **Restart**) for a new one.
+- On Windows, a shell gets your normal environment without the settings the Nexus exe uses internally, so Python and other programs you run there behave as they do in a normal Command Prompt.
 - Shells run as you, with your normal permissions. Locking the vault hides the window but doesn't stop running shells.
 
 ## Console connections
@@ -105,7 +109,7 @@ All app shortcuts use Ctrl+Shift (Cmd+Shift on a Mac) so normal shell keys (Ctrl
 - Add a saved console with **New host** and protocol **Console (serial / COM port)**: pick the port, speed and line settings (most network gear uses **9600 8N1**, no flow control). Console hosts go in a **Console** group by default. Ports are `COM3` and so on on Windows, `/dev/cu.usbserial-...` on a Mac and `/dev/ttyUSB0` on Linux.
 - USB console cables often get a different port name when plugged into another USB port. If the saved port isn't there, Nexus asks which port to use and remembers it.
 - In the tab: change **Baud** on the fly, **Send break** for ROMMON / password recovery, and, if the host has a saved credential, **Type username** / **Type password** to send it to the login prompt.
-- A serial port can only be open in one place at a time. If PuTTY, screen or a vendor tool has the port, close it first.
+- A serial port can only be open in one place at a time. If PuTTY, screen or a vendor tool has the port, close it first. On macOS and Linux Nexus also locks the port while it's open, so a second Nexus tab or another program that respects the lock (screen, minicom, pyserial tools) gets a clear "in use" message instead of both reading the same port.
 
 ## RDP tabs
 

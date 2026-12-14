@@ -12,6 +12,8 @@ import sys
 import threading
 from ctypes import wintypes
 
+from .platform_utils import child_environment
+
 IS_WINDOWS = sys.platform == "win32"
 
 if IS_WINDOWS:
@@ -80,6 +82,15 @@ if IS_WINDOWS:
     _CloseHandle = _fn("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
 
 
+def _environment_block() -> ctypes.Array:
+    """The shell's environment: ours without the variables a PyInstaller build sets for
+    itself (they could confuse other PyInstaller-built programs started from the shell).
+    UTF-16, sorted by name, each entry ending in a NUL and the block in another NUL."""
+    env = child_environment()
+    block = "".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0"
+    return ctypes.create_string_buffer(block.encode("utf-16-le"))
+
+
 def _check(ok, what):
     if not ok:
         raise OSError(ctypes.get_last_error(), f"{what} failed")
@@ -96,7 +107,9 @@ class PseudoConsoleProcess:
         self._out_read = wintypes.HANDLE()   # we read console output here
         self._proc = None
         self._closed = False
-        self._in_lock = threading.Lock()
+        self._in_lock = threading.Lock()   # input pipe and the closed flag
+        self._hpc_lock = threading.Lock()  # pseudo console handle (resize vs close)
+        self._proc_lock = threading.Lock()  # process handle (terminate vs wait)
         pty_in, pty_out = wintypes.HANDLE(), wintypes.HANDLE()
         _check(_CreatePipe(ctypes.byref(pty_in), ctypes.byref(self._in_write), None, 0), "CreatePipe")
         _check(_CreatePipe(ctypes.byref(self._out_read), ctypes.byref(pty_out), None, 0), "CreatePipe")
@@ -124,9 +137,11 @@ class PseudoConsoleProcess:
             si.lpAttributeList = ctypes.cast(attr_buf, ctypes.c_void_p)
             pi = PROCESS_INFORMATION()
             cmd_buf = ctypes.create_unicode_buffer(cmdline)
+            env_block = _environment_block()
             _check(_CreateProcessW(None, cmd_buf, None, None, False,
                                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                                   None, cwd, ctypes.byref(si), ctypes.byref(pi)), "CreateProcess")
+                                   ctypes.cast(env_block, ctypes.c_void_p), cwd, ctypes.byref(si),
+                                   ctypes.byref(pi)), "CreateProcess")
             _CloseHandle(pi.hThread)
             self._proc = pi.hProcess
             self.pid = pi.dwProcessId
@@ -155,8 +170,10 @@ class PseudoConsoleProcess:
             _WriteFile(self._in_write, data, len(data), ctypes.byref(done), None)
 
     def resize(self, cols: int, rows: int) -> None:
-        if not self._closed and self._hpc:
-            _ResizePseudoConsole(self._hpc, COORD(max(cols, 2), max(rows, 2)))
+        # under the lock, so the handle can't be closed (and freed) while it's in use
+        with self._hpc_lock:
+            if self._hpc:
+                _ResizePseudoConsole(self._hpc, COORD(max(cols, 2), max(rows, 2)))
 
     # ------------------------------------------------------------ lifetime
     # Each handle is closed by the thread that uses it, so no handle is closed
@@ -165,20 +182,22 @@ class PseudoConsoleProcess:
     #   waiter thread : wait() (closes the process handle), then close_console()
     #   UI thread     : terminate() to end the shell early
     def terminate(self) -> None:
-        proc = self._proc
-        if proc and _WaitForSingleObject(proc, 0) != WAIT_OBJECT_0:
-            _TerminateProcess(proc, 1)
+        with self._proc_lock:  # wait() can't close the handle meanwhile
+            proc = self._proc
+            if proc and _WaitForSingleObject(proc, 0) != WAIT_OBJECT_0:
+                _TerminateProcess(proc, 1)
 
     def wait(self) -> int:
         """Block until the shell exits; returns its exit code."""
         proc = self._proc
         if not proc:
             return -1
-        _WaitForSingleObject(proc, INFINITE)
+        _WaitForSingleObject(proc, INFINITE)  # (the handle stays open until below)
         code = wintypes.DWORD()
-        _GetExitCodeProcess(proc, ctypes.byref(code))
-        self._proc = None
-        _CloseHandle(proc)
+        with self._proc_lock:
+            _GetExitCodeProcess(proc, ctypes.byref(code))
+            self._proc = None
+            _CloseHandle(proc)
         return code.value
 
     def close_console(self) -> None:
@@ -187,9 +206,10 @@ class PseudoConsoleProcess:
             if self._closed:
                 return
             self._closed = True
-        if self._hpc:
-            _ClosePseudoConsole(self._hpc)
-            self._hpc = HPCON()
+        with self._hpc_lock:
+            hpc, self._hpc = self._hpc, HPCON()
+        if hpc:
+            _ClosePseudoConsole(hpc)  # outside the lock: it can wait for output to drain
         with self._in_lock:
             if self._in_write:
                 _CloseHandle(self._in_write)
