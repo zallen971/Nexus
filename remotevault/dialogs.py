@@ -5,7 +5,7 @@ import copy
 import secrets
 import string
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFontComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
@@ -37,7 +37,12 @@ def password_field(placeholder: str = "", large: bool = False) -> tuple[QWidget,
         act.setIcon(eye_off if hidden else eye)
         act.setToolTip("Hide password" if hidden else "Show password")
 
+    def hide_text():
+        if edit.echoMode() != QLineEdit.Password:
+            toggle()
+
     act.triggered.connect(toggle)
+    edit.hide_text = hide_text  # put the field back to hidden (used when it's refilled)
     return edit, edit
 
 
@@ -80,9 +85,12 @@ def error_label() -> QLabel:
 class UnlockDialog(QDialog):
     """Creates the vault on first run, otherwise unlocks it."""
 
-    def __init__(self, vault: Vault, parent=None):
+    def __init__(self, vault: Vault, parent=None, open_sessions=None):
+        """open_sessions: when unlocking a locked app, a function returning how many
+        sessions are open, so quitting from the lock screen can't drop them by accident."""
         super().__init__(parent)
         self.vault = vault
+        self._open_sessions = open_sessions
         self.creating = not vault.exists()
         self.setWindowTitle("Nexus - " + ("Create vault" if self.creating else "Unlock"))
         self.setFixedWidth(420)
@@ -179,6 +187,26 @@ class UnlockDialog(QDialog):
         self.pw.clear()
         self.accept()
 
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape and self._open_sessions is not None:
+            return  # on the lock screen Esc does nothing (it would quit and close every session)
+        super().keyPressEvent(e)
+
+    def reject(self):
+        """Quit button and the window's close button."""
+        n = self._open_sessions() if self._open_sessions is not None else 0
+        if n:
+            box = QMessageBox(QMessageBox.Warning, "Quit Nexus",
+                              f"Quit Nexus? {n} open session{'s' if n != 1 else ''} will be closed.",
+                              parent=self)
+            quit_btn = box.addButton("Quit", QMessageBox.DestructiveRole)
+            box.setDefaultButton(box.addButton("Cancel", QMessageBox.RejectRole))
+            box.exec()
+            if box.clickedButton() is not quit_btn:
+                self.pw.setFocus()
+                return
+        super().reject()
+
 
 class ChangePasswordDialog(QDialog):
     def __init__(self, vault: Vault, parent=None):
@@ -211,6 +239,9 @@ class ChangePasswordDialog(QDialog):
             self.vault.change_password(self.old.text(), self.new.text())
         except VaultError as e:
             self.error.setText(str(e))
+            return
+        except OSError as e:
+            self.error.setText(f"Could not save the vault, so the password was not changed: {e}")
             return
         QMessageBox.information(self, "Done", "Master password changed.")
         self.accept()
@@ -260,6 +291,17 @@ class CredentialEditor(QWidget):
         form.addRow("", load)
         form.addRow("Key passphrase:", kp_w)
         form.addRow("Notes:", self.notes)
+        self.mark_clean()
+
+    def _values(self) -> tuple:
+        return (self.name.text(), self.username.text(), self.domain.text(), self.password.text(),
+                self.private_key.toPlainText(), self.key_passphrase.text(), self.notes.text())
+
+    def mark_clean(self):
+        self._clean = self._values()
+
+    def is_dirty(self) -> bool:
+        return self._values() != self._clean
 
     def _load_key(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select private key", "", "All files (*)")
@@ -286,6 +328,9 @@ class CredentialEditor(QWidget):
         self.private_key.setPlainText(c.get("private_key", ""))
         self.key_passphrase.setText(c.get("key_passphrase", ""))
         self.notes.setText(c.get("notes", ""))
+        self.password.hide_text()
+        self.key_passphrase.hide_text()
+        self.mark_clean()
 
     def dump(self, base: dict | None) -> dict:
         c = copy.deepcopy(base) if base else {}
@@ -303,6 +348,7 @@ class CredentialsDialog(QDialog):
         super().__init__(parent)
         self.vault = vault
         self.current_id = None
+        self._discarding = False  # set when Nexus locks: close without asking
         self.setWindowTitle("Credentials")
         self.resize(820, 520)
         lay = QVBoxLayout(self)
@@ -345,9 +391,44 @@ class CredentialsDialog(QDialog):
         lay.addWidget(bb)
         self._refresh()
         if self.list.count():
-            self.list.setCurrentRow(0)
+            first = self.list.item(0).data(Qt.UserRole)
+            self._highlight(first)
+            self.current_id = first
+            self.editor.load(self.vault.get_credential(first))
         else:
-            self._new()
+            self._start_new()
+
+    def discard_changes(self):
+        """Nexus is locking: the dialog will be closed without asking about unsaved edits."""
+        self._discarding = True
+
+    def _confirm_discard(self):
+        """Ask what to do with unsaved edits. Returns "clean", "saved", "discarded",
+        or None (cancel: stay where you are)."""
+        if self._discarding or not self.editor.is_dirty():
+            return "clean"
+        name = self.editor.name.text().strip() or "this credential"
+        box = QMessageBox(QMessageBox.Question, "Unsaved changes",
+                          f"Save your changes to {name}?", parent=self)
+        save = box.addButton("Save", QMessageBox.AcceptRole)
+        discard = box.addButton("Discard", QMessageBox.DestructiveRole)
+        box.setDefaultButton(box.addButton("Cancel", QMessageBox.RejectRole))
+        box.exec()
+        clicked = box.clickedButton()
+        if self._discarding:  # Nexus locked while the question was open
+            return None
+        if clicked is save:
+            self._save()
+            return "saved"
+        if clicked is discard:
+            return "discarded"
+        return None
+
+    def done(self, r):
+        # Close button, Esc and the window's close button all end up here
+        if self._confirm_discard() is None:
+            return
+        super().done(r)
 
     def _refresh(self, select_id=None):
         self.list.blockSignals(True)
@@ -364,12 +445,40 @@ class CredentialsDialog(QDialog):
     def _select(self, item, _prev=None):
         if item is None:
             return
-        self.current_id = item.data(Qt.UserRole)
-        self.editor.load(self.vault.get_credential(self.current_id))
+        target = item.data(Qt.UserRole)
+        if target == self.current_id:
+            return
+        # finish after this signal: asking (and saving, which rebuilds the list) from
+        # inside the list's own selection-change signal isn't safe
+        QTimer.singleShot(0, lambda: self._switch_to(target))
+
+    def _switch_to(self, target):
+        if target == self.current_id:
+            return
+        if self._confirm_discard() is None:
+            self._highlight(self.current_id)  # stay on the credential being edited
+            return
+        self._highlight(target)
+        self.current_id = target
+        self.editor.load(self.vault.get_credential(target))
+
+    def _highlight(self, cred_id):
+        self.list.blockSignals(True)
+        self.list.setCurrentRow(-1)
+        for i in range(self.list.count()):
+            if self.list.item(i).data(Qt.UserRole) == cred_id:
+                self.list.setCurrentRow(i)
+                break
+        self.list.blockSignals(False)
 
     def _new(self):
+        if self._confirm_discard() is None:
+            return
+        self._start_new()
+
+    def _start_new(self):
         self.current_id = None
-        self.list.clearSelection()
+        self._highlight(None)
         self.editor.load(None)
         self.editor.name.setFocus()
 
@@ -377,6 +486,7 @@ class CredentialsDialog(QDialog):
         base = self.vault.get_credential(self.current_id)
         c = self.vault.upsert_credential(self.editor.dump(base))
         self.current_id = c["id"]
+        self.editor.mark_clean()
         self._refresh(select_id=c["id"])
 
     def _delete(self):
@@ -390,7 +500,7 @@ class CredentialsDialog(QDialog):
         if QMessageBox.question(self, "Delete", msg) == QMessageBox.Yes:
             self.vault.delete_credential(self.current_id)
             self._refresh()
-            self._new()
+            self._start_new()
 
 
 # ---------------------------------------------------------------------- hosts

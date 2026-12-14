@@ -23,6 +23,7 @@ from .platform_utils import IS_MAC, IS_WINDOWS, open_file, rdp_log_path, serial_
 from .rdp_native import NativeRDPTab
 from .notes_panel import NotesPanel
 from .rdp_tab import RDPTab, ax_available
+from .secure_clipboard import clear_secret, copy_secret
 from .serial_console import ConsoleConnectDialog, SerialTab, describe, serial_config
 from .ssh_session import SSHSession
 from .terminal_widget import TerminalWidget
@@ -778,9 +779,7 @@ class MainWindow(QMainWindow):
         box.addButton("Close", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is copy_btn:
-            cb = QApplication.clipboard()
-            cb.setText(password)
-            QTimer.singleShot(30_000, lambda: cb.text() == password and cb.clear())
+            copy_secret(password, seconds=30)  # also cleared on lock and quit
             self.statusBar().showMessage("Password copied - clipboard clears in 30 seconds", 30_000)
 
     def _open_rdp_tab(self, h, creds, tab_class=RDPTab):
@@ -926,7 +925,7 @@ class MainWindow(QMainWindow):
         self.tree.clear()
         self.notes.clear()
         self.hide()
-        dlg = UnlockDialog(self.vault)
+        dlg = UnlockDialog(self.vault, open_sessions=self._live_session_count)
         ok = dlg.exec() == QDialog.Accepted
         self._locking = False
         if not ok:
@@ -946,7 +945,10 @@ class MainWindow(QMainWindow):
         secret stays on screen, leave RDP full screen, and drop passwords held by tabs."""
         for w in QApplication.topLevelWidgets():
             if w is not self and isinstance(w, QDialog) and w.isVisible():
+                if hasattr(w, "discard_changes"):
+                    w.discard_changes()  # don't stop to ask about unsaved edits
                 w.reject()
+        clear_secret()  # a password copied for Windows App
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
             if isinstance(t, RDP_TABS):
@@ -956,6 +958,7 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------- shutdown
     def _shutdown(self):
+        clear_secret()
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if isinstance(w, SESSION_TABS):
@@ -963,9 +966,12 @@ class MainWindow(QMainWindow):
         rdp_native.shutdown_all()
         rdp.cleanup_all()
 
-    def closeEvent(self, e):
-        live = sum(1 for i in range(self.tabs.count())
+    def _live_session_count(self) -> int:
+        return sum(1 for i in range(self.tabs.count())
                    if isinstance(self.tabs.widget(i), SESSION_TABS) and self.tabs.widget(i).is_connected)
+
+    def closeEvent(self, e):
+        live = self._live_session_count()
         if live and QMessageBox.question(self, "Quit", f"{live} session(s) are open. Quit anyway?") \
                 != QMessageBox.Yes:
             e.ignore()

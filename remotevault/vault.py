@@ -259,6 +259,26 @@ class Vault:
             if os.path.exists(tmp):
                 os.remove(tmp)
 
+    def _replace_backup(self) -> None:
+        """After a password change the .bak still holds the previous save, which the old
+        password opens. Replace it with a copy of the re-encrypted vault (or remove it)."""
+        folder = os.path.dirname(os.path.abspath(self.path))
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".vault-", suffix=".baktmp", dir=folder)
+            os.close(fd)
+            shutil.copy2(self.path, tmp)
+            os.replace(tmp, self.backup_path)
+            tmp = None
+        except OSError:
+            try:
+                os.remove(self.backup_path)
+            except OSError:
+                pass
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+
     def verify_password(self, password: str) -> bool:
         if not self._header:
             return False
@@ -270,10 +290,17 @@ class Vault:
         if len(new) < MIN_PASSWORD_LEN:
             raise VaultError(f"Master password must be at least {MIN_PASSWORD_LEN} characters.")
         header = self._new_header()
+        old_key, old_header = self._key, self._header
         self._key = self._key_from_header(new, header)
         self._header = header
-        self.save()
+        try:
+            self.save()
+        except BaseException:
+            # nothing was written: keep using the old password
+            self._key, self._header = old_key, old_header
+            raise
         self.short_master_password = False
+        self._replace_backup()
         from . import remember
         if remember.is_saved(self.path):
             # the key changed with the password: keep 'stay signed in' working

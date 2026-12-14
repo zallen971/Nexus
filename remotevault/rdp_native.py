@@ -26,6 +26,7 @@ from .platform_utils import IS_MAC, IS_WINDOWS, rdp_log as log
 from .rdp import DEFAULT_RDP_OPTIONS
 from .rdp_tab import _scale_factors
 from .theme import C, line_icon
+from .secure_clipboard import holds_secret
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_PATH = os.path.join(HERE, "native", "librvrdp.dylib" if IS_MAC else "librvrdp.so")
@@ -724,7 +725,7 @@ class NativeRDPTab(QWidget):
         s.clipboard.connect(self._on_remote_clipboard)
         s.logged.connect(self._log)
         self.view.attach(s)
-        if o["redirect_clipboard"]:
+        if o["redirect_clipboard"] and not holds_secret():
             text = QApplication.clipboard().text()
             if text:
                 s.set_clipboard(text.replace("\r\n", "\n").replace("\n", "\r\n"))
@@ -810,6 +811,8 @@ class NativeRDPTab(QWidget):
     def _local_clipboard_changed(self):
         if self.session is None or not self.opts["redirect_clipboard"]:
             return
+        if holds_secret():
+            return  # a password Nexus copied for another app: never send it to a server
         text = QApplication.clipboard().text()
         if text == self._last_remote_clip:
             return  # we just put it there from the remote side
