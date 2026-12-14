@@ -11,6 +11,8 @@ import threading
 import paramiko
 from PySide6.QtCore import QObject, Signal
 
+from .flow import InputWriter, OutputGate
+
 
 # Weak algorithms turned off unless a host opts in to "legacy" mode for old gear.
 # Names a given paramiko version doesn't know are simply ignored.
@@ -78,6 +80,9 @@ class SSHSession(QObject):
         self._answer = None
         self._answer_event = threading.Event()
         self._closing = False
+        self._writer: InputWriter | None = None
+        self._gate = OutputGate()
+        self.data_received.connect(self._gate.done)  # first receiver: see OutputGate
         self.accepted_host_key: tuple[str, str] | None = None  # (type, b64) if user accepted a new key
 
     # ----------------------------------------------------------- UI → worker
@@ -89,12 +94,14 @@ class SSHSession(QObject):
         self._answer_event.set()
 
     def send(self, data: bytes):
+        writer = self._writer
+        if writer is not None:
+            writer.send(data)  # sendall can block while the server isn't reading
+
+    def _write(self, data: bytes):
         chan = self._chan
         if chan is not None and not chan.closed:
-            try:
-                chan.sendall(data)
-            except Exception:
-                pass
+            chan.sendall(data)
 
     def resize(self, cols: int, rows: int):
         self.cols, self.rows = cols, rows
@@ -108,6 +115,9 @@ class SSHSession(QObject):
     def close(self):
         self._closing = True
         self._answer_event.set()
+        self._gate.close()
+        if self._writer is not None:
+            self._writer.close()
         try:
             if self._chan is not None:
                 self._chan.close()
@@ -120,6 +130,8 @@ class SSHSession(QObject):
     def _ask(self, kind: str, payload: dict):
         self._answer_event.clear()
         self._answer = None
+        if self._closing:  # close() may have run just before clear(); don't wait forever
+            return None
         self.prompt_request.emit(kind, payload)
         self._answer_event.wait()
         return None if self._closing else self._answer
@@ -204,10 +216,13 @@ class SSHSession(QObject):
             chan.invoke_shell()
             chan.settimeout(None)
             self._chan = chan
+            self._writer = InputWriter(self._write, name=f"ssh-writer-{self.host}")
+            if self._closing:
+                self._writer.close()
             self.connected.emit()
             while True:
-                data = chan.recv(65536)
-                if not data:
+                data = chan.recv(16384)  # small chunks keep the UI responsive (see OutputGate)
+                if not data or not self._gate.wait_turn():
                     break
                 self.data_received.emit(data)
             if chan.exit_status_ready():
@@ -230,6 +245,8 @@ class SSHSession(QObject):
         finally:
             if self._closing:
                 reason = "Disconnected."
+            if self._writer is not None:
+                self._writer.close()
             try:
                 if self._transport is not None:
                     self._transport.close()

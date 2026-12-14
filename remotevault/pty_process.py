@@ -49,6 +49,8 @@ class PseudoConsoleProcess:
 
         self.pid = pid
         self._fd = fd
+        # non-blocking, so a write never waits inside os.write (see write())
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
         self.resize(cols, rows)
 
     # ------------------------------------------------------------------ io
@@ -65,30 +67,44 @@ class PseudoConsoleProcess:
                 continue
             try:
                 data = os.read(self._fd, n)
+            except BlockingIOError:
+                continue
             except OSError:  # EIO on Linux when the last slave handle closes
                 return b""
             return data  # b"" on macOS at end of file
 
     def write(self, data: bytes) -> None:
-        if not data:
-            return
-        with self._lock:
-            if self._closed:
+        """Write everything, waiting while the program isn't reading. Gives up once closed.
+
+        Waits with select() instead of a blocking write and without holding the lock, so
+        close_console() is never stuck behind a write to a program that stopped reading.
+        """
+        view = memoryview(data)
+        while view:
+            if self._closed or self._fd_closed:
                 return
             try:
-                while data:
-                    done = os.write(self._fd, data)
-                    data = data[done:]
-            except OSError:
-                pass
+                _, w, _ = select.select([], [self._fd], [], 0.25)
+                if not w:
+                    continue
+                with self._lock:
+                    if self._closed or self._fd_closed:
+                        return
+                    done = os.write(self._fd, view[:4096])  # at most a pipe-buffer's worth
+            except BlockingIOError:
+                continue
+            except (OSError, ValueError):
+                return
+            view = view[done:]
 
     def resize(self, cols: int, rows: int) -> None:
-        if self._closed:
-            return
-        try:
-            fcntl.ioctl(self._fd, termios.TIOCSWINSZ, struct.pack("HHHH", max(rows, 2), max(cols, 2), 0, 0))
-        except OSError:
-            pass
+        with self._lock:
+            if self._closed or self._fd_closed:
+                return
+            try:
+                fcntl.ioctl(self._fd, termios.TIOCSWINSZ, struct.pack("HHHH", max(rows, 2), max(cols, 2), 0, 0))
+            except OSError:
+                pass
 
     # ------------------------------------------------------------ lifetime
     def terminate(self) -> None:
@@ -128,7 +144,10 @@ class PseudoConsoleProcess:
             self._closed = True
 
     def close_output(self) -> None:
-        if not self._fd_closed:
+        # under the lock, so a write can't use the fd number after it's closed (and reused)
+        with self._lock:
+            if self._fd_closed:
+                return
             self._fd_closed = True
             try:
                 os.close(self._fd)

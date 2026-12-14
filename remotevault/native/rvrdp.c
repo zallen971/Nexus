@@ -66,6 +66,7 @@ enum
 	RV_FLAG_ADMIN = 2,
 	RV_FLAG_DRIVE = 4,
 	RV_FLAG_AUDIO = 8,
+	RV_FLAG_LEGACY_SECURITY = 16, /* also allow standard RDP security (very old servers only) */
 };
 
 typedef struct
@@ -629,7 +630,7 @@ static void rv_do_pending(rv_session* rv)
 /* -------------------------------------------------------------------- public API */
 RV_EXPORT int rv_abi_version(void)
 {
-	return 2;
+	return 3;
 }
 
 /* "built against X, running Y" - a mismatch after `brew upgrade freerdp` means: rebuild */
@@ -699,7 +700,14 @@ RV_EXPORT int rv_configure(rv_session* rv, const char* host, int port, const cha
 	          freerdp_settings_set_bool(s, FreeRDP_RedirectClipboard,
 	                                    (flags & RV_FLAG_CLIPBOARD) != 0) &&
 	          freerdp_settings_set_bool(s, FreeRDP_ConsoleSession, (flags & RV_FLAG_ADMIN) != 0) &&
-	          freerdp_settings_set_bool(s, FreeRDP_AudioPlayback, (flags & RV_FLAG_AUDIO) != 0);
+	          freerdp_settings_set_bool(s, FreeRDP_AudioPlayback, (flags & RV_FLAG_AUDIO) != 0) &&
+	          /* TLS and NLA check the server's certificate (rv_verify_cert). Standard RDP
+	           * security never does, so someone in the middle could force it and capture the
+	           * password without any prompt: only allowed when the host opts in. */
+	          freerdp_settings_set_bool(s, FreeRDP_TlsSecurity, TRUE) &&
+	          freerdp_settings_set_bool(s, FreeRDP_NlaSecurity, TRUE) &&
+	          freerdp_settings_set_bool(s, FreeRDP_RdpSecurity,
+	                                    (flags & RV_FLAG_LEGACY_SECURITY) != 0);
 	if (ok && username && *username)
 		ok = freerdp_settings_set_string(s, FreeRDP_Username, username);
 	if (ok && domain && *domain)

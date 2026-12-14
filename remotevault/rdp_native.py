@@ -29,13 +29,13 @@ from .theme import C, line_icon
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB_PATH = os.path.join(HERE, "native", "librvrdp.dylib" if IS_MAC else "librvrdp.so")
-ABI_VERSION = 2
+ABI_VERSION = 3
 BUILD_HINT = ("run build_native.sh after 'brew install freerdp'" if IS_MAC
               else "install the FreeRDP 3 development package (e.g. freerdp3-dev) and run build_native.sh")
 
 STATE_CONNECTING, STATE_CONNECTED, STATE_RECONNECTING = 1, 2, 3
 CURSOR_IMAGE, CURSOR_HIDDEN, CURSOR_DEFAULT = 0, 1, 2
-FLAG_CLIPBOARD, FLAG_ADMIN, FLAG_DRIVE, FLAG_AUDIO = 1, 2, 4, 8
+FLAG_CLIPBOARD, FLAG_ADMIN, FLAG_DRIVE, FLAG_AUDIO, FLAG_LEGACY_SECURITY = 1, 2, 4, 8, 16
 
 # RDP mouse flags (MS-RDPBCGR 2.2.8.1.1.3.1.1.3)
 PTR_FLAGS_HWHEEL, PTR_FLAGS_WHEEL, PTR_FLAGS_MOVE = 0x0400, 0x0200, 0x0800
@@ -705,7 +705,8 @@ class NativeRDPTab(QWidget):
         w, hh = self._desktop_size()
         flags = (FLAG_CLIPBOARD if o["redirect_clipboard"] else 0) | \
                 (FLAG_ADMIN if o["admin_session"] else 0) | \
-                (FLAG_DRIVE if o["redirect_drives"] else 0) | FLAG_AUDIO
+                (FLAG_DRIVE if o["redirect_drives"] else 0) | FLAG_AUDIO | \
+                (FLAG_LEGACY_SECURITY if o.get("legacy_security") else 0)
         if not s.configure(host=h["host"], port=h.get("port", 3389), username=username, domain=domain,
                            password=password, width=w, height=hh, desktop_scale=desk,
                            device_scale=dev, flags=flags, drive_path=os.path.expanduser("~")):
@@ -768,6 +769,9 @@ class NativeRDPTab(QWidget):
                 else "The connection was lost."
             if desc:
                 text += f"\n{desc}"
+            if "SECURITY_NEGO" in name and not self.opts.get("legacy_security"):
+                text += ("\n\nIf this is a very old server, or one set to use 'RDP' security, edit "
+                         "the host and tick 'Allow legacy RDP security'.")
         self._set_state("disconnected", "Disconnected")
         self._show_message(f"{text}\n\nClick Reconnect to connect again.")
 

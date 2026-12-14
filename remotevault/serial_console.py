@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from .terminal_widget import TerminalWidget
 from .platform_utils import serial_port_example, serial_port_word
 from .theme import C, line_icon, set_variant
+from .flow import InputWriter, OutputGate
 
 SERIAL_DEFAULTS = {"baud": 9600, "bytesize": 8, "parity": "N", "stopbits": 1, "flow": "none"}
 BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600]
@@ -64,25 +65,30 @@ class SerialSession(QObject):
         self._closing = False
         self._after = after                  # previous session that must release the port first
         self.finished = threading.Event()    # set once the port is closed again
+        self._writer: InputWriter | None = None
+        self._gate = OutputGate()
+        self.data_received.connect(self._gate.done)  # first receiver: see OutputGate
 
     def start(self):
         threading.Thread(target=self._run, name=f"serial-{self.port}", daemon=True).start()
 
     def send(self, data: bytes):
+        writer = self._writer
+        if writer is not None:
+            writer.send(data)  # a write can stall while flow control (RTS/CTS, XON/XOFF) holds it
+
+    def _write(self, data: bytes):
         ser = self._ser
         if ser is not None:
-            try:
-                ser.write(data)
-            except Exception:  # noqa: BLE001 - reader thread reports the failure
-                pass
+            ser.write(data)  # errors are reported by the reader thread
 
     def resize(self, cols: int, rows: int):
         pass  # a serial line has no window size
 
     def send_break(self):
-        ser = self._ser
-        if ser is not None:
-            ser.send_break(duration=0.5)
+        writer = self._writer
+        if writer is not None:  # takes half a second: not on the UI thread
+            writer.call(lambda: self._ser is not None and self._ser.send_break(duration=0.5))
 
     def set_baud(self, baud: int):
         self.cfg["baud"] = int(baud)
@@ -92,6 +98,9 @@ class SerialSession(QObject):
 
     def close(self):
         self._closing = True
+        self._gate.close()
+        if self._writer is not None:
+            self._writer.close()
 
     def _run(self):
         try:
@@ -120,16 +129,20 @@ class SerialSession(QObject):
             self.closed.emit(msg)
             return
         self._ser = ser
+        self._writer = InputWriter(self._write, name=f"serial-writer-{self.port}")
+        if self._closing:
+            self._writer.close()
         self.connected.emit()
         reason = "Disconnected."
         try:
             while not self._closing:
                 data = ser.read(ser.in_waiting or 1)
-                if data:
+                if data and self._gate.wait_turn():
                     self.data_received.emit(data)
         except Exception as e:  # noqa: BLE001
             reason = f"Port error: {e} (was the cable unplugged?)"
         finally:
+            self._writer.close()
             self._ser = None
             try:
                 ser.close()

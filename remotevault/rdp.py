@@ -10,6 +10,7 @@ back afterwards instead of being deleted.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import shutil
 import tempfile
@@ -36,6 +37,7 @@ DEFAULT_RDP_OPTIONS = {
     "redirect_printers": False,
     "admin_session": False,
     "smart_sizing": True,
+    "legacy_security": False,    # macOS/Linux: also allow standard RDP security (old servers)
 }
 
 
@@ -291,6 +293,37 @@ def freerdp_client() -> tuple[str, str] | None:
     return None
 
 
+_freerdp_majors: dict[str, int | None] = {}
+
+
+def freerdp_major_version(exe: str) -> int | None:
+    """FreeRDP major version of a client (2 or 3), from its /version output; None if unknown."""
+    if exe not in _freerdp_majors:
+        major = None
+        try:
+            r = subprocess.run([exe, "/version"], capture_output=True, text=True, timeout=10,
+                               env=child_environment())
+            m = re.search(r"FreeRDP version (\d+)\.", (r.stdout or "") + (r.stderr or ""))
+            major = int(m.group(1)) if m else None
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _freerdp_majors[exe] = major
+    return _freerdp_majors[exe]
+
+
+def freerdp_security_args(exe: str, opts: dict) -> list[str]:
+    """Turn off standard RDP security, which never checks the server's certificate (so
+    someone in the middle could capture the password), unless the host allows legacy mode."""
+    if (opts or {}).get("legacy_security"):
+        return []
+    major = freerdp_major_version(exe)
+    if major is not None and major >= 3:
+        return ["/sec:rdp:off"]   # leaves TLS and NLA on
+    if major == 2:
+        return ["-sec-rdp"]
+    return []  # unknown client version: don't risk an option it rejects
+
+
 def build_freerdp_args(host: str, port: int, username: str, domain: str, opts: dict,
                        with_password: bool) -> list[str]:
     """Command-line options for xfreerdp / sdl-freerdp (the FreeRDP clients share them)."""
@@ -337,6 +370,7 @@ def launch_rdp_freerdp(host: str, port: int, username: str = "", password: str =
     if "\\" in username and not domain:
         domain, username = username.split("\\", 1)
     args = build_freerdp_args(host, port, username, domain, options or {}, bool(password))
+    args += freerdp_security_args(exe, options or {})
     proc = subprocess.Popen([exe] + args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, env=child_environment(),
                             start_new_session=True)

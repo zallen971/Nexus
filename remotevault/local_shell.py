@@ -12,6 +12,7 @@ import threading
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
+from .flow import InputWriter, OutputGate
 from .platform_utils import IS_MAC, IS_WINDOWS
 from .terminal_widget import TerminalWidget
 from .theme import C, line_icon
@@ -100,14 +101,17 @@ class LocalSession(QObject):
         self.shell, self.cols, self.rows = shell, cols, rows
         self._pty: PseudoConsoleProcess | None = None
         self._closing = False
+        self._writer: InputWriter | None = None
+        self._gate = OutputGate()
+        self.data_received.connect(self._gate.done)  # first receiver: see OutputGate
 
     def start(self):
         threading.Thread(target=self._run, name=f"shell-{self.shell['key']}", daemon=True).start()
 
     def send(self, data: bytes):
-        pty = self._pty
-        if pty is not None:
-            pty.write(data)
+        writer = self._writer
+        if writer is not None:
+            writer.send(data)  # writing blocks while the program isn't reading input
 
     def resize(self, cols: int, rows: int):
         self.cols, self.rows = cols, rows
@@ -117,6 +121,9 @@ class LocalSession(QObject):
 
     def close(self):
         self._closing = True
+        self._gate.close()
+        if self._writer is not None:
+            self._writer.close()
         pty = self._pty
         if pty is not None:
             pty.terminate()
@@ -129,15 +136,17 @@ class LocalSession(QObject):
         except Exception as e:  # noqa: BLE001
             self.closed.emit(f"Could not start {label}: {e}")
             return
+        self._writer = InputWriter(pty.write, name="shell-writer")
         self._pty = pty
         if self._closing:  # closed while starting
+            self._writer.close()
             pty.terminate()
         reader_done = threading.Event()
 
         def reader():
             while True:
-                data = pty.read()
-                if not data:
+                data = pty.read(16384)
+                if not data or not self._gate.wait_turn():
                     break
                 self.data_received.emit(data)
             pty.close_output()
@@ -148,6 +157,7 @@ class LocalSession(QObject):
         code = pty.wait()
         pty.close_console()          # lets the reader drain the last output and finish
         reader_done.wait(5)
+        self._writer.close()
         self._pty = None
         self.closed.emit("Closed." if self._closing else f"{label} exited (code {code}).")
 

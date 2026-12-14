@@ -492,11 +492,19 @@ class HostDialog(QDialog):
         self.admin.setChecked(r["admin_session"])
         self.smart = QCheckBox("Smart sizing (scale window)")
         self.smart.setChecked(r["smart_sizing"])
+        self.rdp_legacy = QCheckBox("Allow legacy RDP security (old servers only)")
+        self.rdp_legacy.setChecked(bool(r.get("legacy_security")))
+        self.rdp_legacy.setToolTip(
+            "Only for very old servers, or servers set to use 'RDP' security, that can't connect "
+            "otherwise.\nThat mode can't verify the server's certificate, so someone on the "
+            "network could pose as the server and capture the password.\n"
+            "(macOS and Linux; on Windows, Remote Desktop warns about this itself.)")
         rf.addRow("Open in:", self.open_in)
         rf.addRow("Display:", self.screen_mode)
         self.size_label = QLabel("Window size:")
         rf.addRow(self.size_label, size_row)
-        for cb in (self.multimon, self.clip, self.drives, self.printers, self.admin, self.smart):
+        for cb in (self.multimon, self.clip, self.drives, self.printers, self.admin, self.smart,
+                   self.rdp_legacy):
             rf.addRow("", cb)
         lay.addWidget(self.rdp_box)
 
@@ -615,7 +623,7 @@ class HostDialog(QDialog):
                      height=self.h.value(), multimon=self.multimon.isChecked(),
                      redirect_clipboard=self.clip.isChecked(), redirect_drives=self.drives.isChecked(),
                      redirect_printers=self.printers.isChecked(), admin_session=self.admin.isChecked(),
-                     smart_sizing=self.smart.isChecked()),
+                     smart_sizing=self.smart.isChecked(), legacy_security=self.rdp_legacy.isChecked()),
         )
         self.host = self.vault.upsert_host(h)
         self.accept()
