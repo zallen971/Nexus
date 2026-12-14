@@ -14,6 +14,7 @@ from .terminal_widget import TerminalWidget
 from .platform_utils import serial_port_example, serial_port_word
 from .theme import C, line_icon, set_variant
 from .flow import InputWriter, OutputGate
+from .vault import VaultError
 
 SERIAL_DEFAULTS = {"baud": 9600, "bytesize": 8, "parity": "N", "stopbits": 1, "flow": "none"}
 BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600]
@@ -399,9 +400,11 @@ class SerialTab(QWidget):
         hid = self.host.get("id")
         stored = self.main.vault.get_host(hid) if hid and self.main.vault.is_unlocked else None
         if stored is not None:  # remember the new port for next time
-            stored["host"] = self.host["host"]
-            self.main.vault.upsert_host(stored)
-            self.main.refresh_tree()
+            try:
+                self.main.vault.upsert_host(dict(stored, host=self.host["host"]))
+                self.main.refresh_tree()
+            except VaultError:
+                pass  # not remembered; this connection still uses the chosen port
         return True
 
     def _on_connected(self):

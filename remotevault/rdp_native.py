@@ -54,6 +54,8 @@ KVK_COMMAND, KVK_RIGHT_COMMAND, KVK_CAPS_LOCK, KVK_FUNCTION = 0x37, 0x36, 0x39, 
 KBD_SYNC_NUM_LOCK, KBD_SYNC_CAPS_LOCK = 0x02, 0x04
 
 # Session end codes that just mean "the session ended normally"
+# FreeRDP errors meaning the username or password was refused
+AUTH_FAILED = ("AUTHENTICATION_FAILED", "LOGON_FAILURE", "WRONG_PASSWORD", "PASSWORD_")
 NORMAL_END = {"FREERDP_ERROR_SUCCESS", "FREERDP_ERROR_RPC_INITIATED_DISCONNECT",
               "FREERDP_ERROR_RPC_INITIATED_LOGOFF", "FREERDP_ERROR_RPC_INITIATED_DISCONNECT_BYUSER",
               "FREERDP_ERROR_LOGOFF_BY_USER", "FREERDP_ERROR_CONNECT_CANCELLED"}
@@ -679,6 +681,15 @@ class NativeRDPTab(QWidget):
 
     # ----------------------------------------------------------- connecting
     def connect_session(self):
+        if self.creds.get("_cleared") and self.main is not None and self.main.vault.is_unlocked:
+            # after a lock, or a rejected password: fetch the credential from the vault again
+            # (it may have been edited), or ask if the host has none saved
+            fresh = self.main._resolve_creds(self.host)
+            if fresh is None:
+                self._set_state("disconnected", "Not connected")
+                self._show_message("Reconnect cancelled.\n\nClick Reconnect to try again.")
+                return
+            self.creds = fresh
         h, c, o = self.host, self.creds, self.opts
         password = c.get("password") or self._typed_pw or ""
         if not password:
@@ -761,6 +772,10 @@ class NativeRDPTab(QWidget):
         self.view.attach(None)
         name, desc = error_text(code) if code else ("FREERDP_ERROR_SUCCESS", "")
         self._log(f"session ended: {code:#x} {name} {desc}")
+        if any(k in name for k in AUTH_FAILED):
+            # don't try the same password again on Reconnect
+            self._typed_pw = None
+            self.forget_secrets()
         if self._user_stopped:
             text = "Disconnected."
         elif name in NORMAL_END:
@@ -854,9 +869,11 @@ class NativeRDPTab(QWidget):
         self.btn_full.setText(" Full screen")
 
     def forget_secrets(self):
-        """Called before the vault locks: drop the password this tab holds in memory."""
-        self.creds = {k: ("" if k in ("password", "key_passphrase", "private_key") else v)
-                      for k, v in self.creds.items()}
+        """Called before the vault locks: drop the password this tab holds in memory.
+        Reconnecting fetches it from the vault again."""
+        self.creds = {k: v for k, v in self.creds.items()
+                      if k not in ("password", "key_passphrase", "private_key")}
+        self.creds["_cleared"] = True
         self._typed_pw = None
 
     def reconnect(self):

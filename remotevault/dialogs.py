@@ -17,7 +17,7 @@ from .platform_utils import IS_MAC, IS_WINDOWS, serial_port_word
 from .rdp import DEFAULT_RDP_OPTIONS
 from .serial_console import SerialSettings
 from .theme import C, app_logo, line_icon, password_strength, protocol_icon, set_variant
-from .vault import MIN_PASSWORD_LEN, Vault, VaultError, WrongPassword
+from .vault import MIN_PASSWORD_LEN, Vault, VaultError, VaultSaveError, WrongPassword
 
 
 def password_field(placeholder: str = "", large: bool = False) -> tuple[QWidget, QLineEdit]:
@@ -44,6 +44,10 @@ def password_field(placeholder: str = "", large: bool = False) -> tuple[QWidget,
     act.triggered.connect(toggle)
     edit.hide_text = hide_text  # put the field back to hidden (used when it's refilled)
     return edit, edit
+
+
+def show_save_error(parent, e: Exception) -> None:
+    QMessageBox.warning(parent, "Not saved", f"{e}\n\nNothing was changed. Fix the problem and try again.")
 
 
 class StrengthMeter(QWidget):
@@ -237,11 +241,11 @@ class ChangePasswordDialog(QDialog):
             return
         try:
             self.vault.change_password(self.old.text(), self.new.text())
+        except VaultSaveError as e:
+            self.error.setText(f"{e}\nThe password was not changed.")
+            return
         except VaultError as e:
             self.error.setText(str(e))
-            return
-        except OSError as e:
-            self.error.setText(f"Could not save the vault, so the password was not changed: {e}")
             return
         QMessageBox.information(self, "Done", "Master password changed.")
         self.accept()
@@ -418,8 +422,7 @@ class CredentialsDialog(QDialog):
         if self._discarding:  # Nexus locked while the question was open
             return None
         if clicked is save:
-            self._save()
-            return "saved"
+            return "saved" if self._save() else None
         if clicked is discard:
             return "discarded"
         return None
@@ -482,12 +485,17 @@ class CredentialsDialog(QDialog):
         self.editor.load(None)
         self.editor.name.setFocus()
 
-    def _save(self):
+    def _save(self) -> bool:
         base = self.vault.get_credential(self.current_id)
-        c = self.vault.upsert_credential(self.editor.dump(base))
+        try:
+            c = self.vault.upsert_credential(self.editor.dump(base))
+        except VaultError as e:
+            show_save_error(self, e)
+            return False
         self.current_id = c["id"]
         self.editor.mark_clean()
         self._refresh(select_id=c["id"])
+        return True
 
     def _delete(self):
         if not self.current_id:
@@ -498,7 +506,11 @@ class CredentialsDialog(QDialog):
         if used:
             msg += f"\n\nIt is used by {len(used)} host(s); they will be set to ask for credentials."
         if QMessageBox.question(self, "Delete", msg) == QMessageBox.Yes:
-            self.vault.delete_credential(self.current_id)
+            try:
+                self.vault.delete_credential(self.current_id)
+            except VaultError as e:
+                show_save_error(self, e)
+                return
             self._refresh()
             self._start_new()
 
@@ -676,9 +688,14 @@ class HostDialog(QDialog):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         l.addWidget(bb)
-        if dlg.exec() == QDialog.Accepted:
-            c = self.vault.upsert_credential(ed.dump(None))
+        while dlg.exec() == QDialog.Accepted:
+            try:
+                c = self.vault.upsert_credential(ed.dump(None))
+            except VaultError as e:
+                show_save_error(dlg, e)
+                continue  # back to the form, edits kept
             self._fill_creds(c["id"])
+            break
 
     def _protocol_changed(self, *_a, initial=False):
         proto = self.protocol.currentData()
@@ -735,7 +752,11 @@ class HostDialog(QDialog):
                      redirect_printers=self.printers.isChecked(), admin_session=self.admin.isChecked(),
                      smart_sizing=self.smart.isChecked(), legacy_security=self.rdp_legacy.isChecked()),
         )
-        self.host = self.vault.upsert_host(h)
+        try:
+            self.host = self.vault.upsert_host(h)
+        except VaultError as e:
+            show_save_error(self, e)  # the dialog stays open with your edits
+            return
         self.accept()
 
 
@@ -743,7 +764,7 @@ class HostDialog(QDialog):
 class AskCredentialsDialog(QDialog):
     """Used when a host has no saved credential."""
 
-    def __init__(self, title: str, username: str = "", allow_save=True, parent=None):
+    def __init__(self, title: str, username: str = "", allow_save=True, parent=None, save_label=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(400)
@@ -754,7 +775,7 @@ class AskCredentialsDialog(QDialog):
         pw_w, self.password = password_field()
         form.addRow("Username:", self.username)
         form.addRow("Password:", pw_w)
-        self.save = QCheckBox("Save as a credential for this host")
+        self.save = QCheckBox(save_label or "Save as a credential for this host")
         if allow_save:
             form.addRow("", self.save)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -851,10 +872,17 @@ class SettingsDialog(QDialog):
                 self.error.setText(str(e))
                 self.stay.setChecked(self.vault.stays_signed_in)
                 return
+        before = dict(self.vault.settings)
         self.vault.settings.update(auto_lock_minutes=self.lock.value() if self.lock_on.isChecked() else 0,
                                    auto_lock_last_minutes=self.lock.value(),
                                    font_family=self.font.currentFont().family(),
                                    font_size=self.size.value(),
                                    scrollback_lines=self.scrollback.value())
-        self.vault.save()
+        try:
+            self.vault.save()
+        except VaultError as e:
+            self.vault.settings.clear()
+            self.vault.settings.update(before)
+            self.error.setText(f"{e}\nSettings were not changed.")
+            return
         self.accept()

@@ -19,7 +19,8 @@ from . import rdp, rdp_native
 from .dialogs import (AskCredentialsDialog, ChangePasswordDialog, CredentialsDialog, HostDialog,
                       SettingsDialog, UnlockDialog)
 from .local_shell import TERMINAL_TOOLTIP, LocalTab, available_shells
-from .platform_utils import IS_MAC, IS_WINDOWS, open_file, rdp_log_path, serial_port_word, shortcut_label
+from .platform_utils import (IS_MAC, IS_WINDOWS, foreground_input_idle_seconds, open_file, rdp_log_path,
+                             serial_port_word, shortcut_label)
 from .rdp_native import NativeRDPTab
 from .notes_panel import NotesPanel
 from .rdp_tab import RDPTab, ax_available
@@ -28,7 +29,7 @@ from .serial_console import ConsoleConnectDialog, SerialTab, describe, serial_co
 from .ssh_session import SSHSession
 from .terminal_widget import TerminalWidget
 from .theme import C, app_icon, app_logo, line_icon, protocol_icon, set_variant
-from .vault import Vault, new_id
+from .vault import Vault, VaultError, new_id
 
 APP_NAME = "Nexus"
 
@@ -106,7 +107,12 @@ class SSHTab(QWidget):
         self.term.setFocus()
         if self.session.accepted_host_key and self.main.vault.is_unlocked:
             kt, kb = self.session.accepted_host_key
-            self.main.vault.set_known_host(self.host["host"], self.host["port"], kt, kb)
+            try:
+                self.main.vault.set_known_host(self.host["host"], self.host["port"], kt, kb)
+            except VaultError as e:
+                msg = str(e).replace("\n", " ")
+                self.term.write_local(f"\x1b[33m[The host key couldn't be saved, so you'll be asked "
+                                      f"again next time. {msg}]\x1b[0m\n")
         cols, rows = self.term.grid_size()
         self.session.resize(cols, rows)
         self.main.set_tab_state(self, connected=True)
@@ -662,9 +668,7 @@ class MainWindow(QMainWindow):
             m.addAction("Duplicate", lambda: self._duplicate_host(h))
             m.addAction("Copy address", lambda: QApplication.clipboard().setText(h["host"]))
             if h["protocol"] == "ssh" and self.vault.get_known_host(h["host"], h["port"]):
-                m.addAction("Forget saved host key", lambda: (
-                    self.vault.forget_known_host(h["host"], h["port"]),
-                    self.statusBar().showMessage(f"Host key for {h['host']} forgotten", 4000)))
+                m.addAction("Forget saved host key", lambda: self._forget_host_key(h))
             m.addSeparator()
             m.addAction("Delete", self.delete_selected)
             m.addSeparator()
@@ -681,18 +685,31 @@ class MainWindow(QMainWindow):
         if h and HostDialog(self.vault, h, self).exec() == QDialog.Accepted:
             self.refresh_tree()
 
+    def _vault_change(self, fn, *args) -> bool:
+        """Run a vault change; if it can't be saved, say so (the change is undone)."""
+        try:
+            fn(*args)
+            return True
+        except VaultError as e:
+            QMessageBox.warning(self, "Not saved", f"{e}\n\nNothing was changed.")
+            return False
+
+    def _forget_host_key(self, h):
+        if self._vault_change(self.vault.forget_known_host, h["host"], h["port"]):
+            self.statusBar().showMessage(f"Host key for {h['host']} forgotten", 4000)
+
     def _duplicate_host(self, h):
         d = copy.deepcopy(h)
         d["id"] = new_id()
         d["name"] = h["name"] + " (copy)"
-        self.vault.upsert_host(d)
-        self.refresh_tree()
+        if self._vault_change(self.vault.upsert_host, d):
+            self.refresh_tree()
 
     def delete_selected(self):
         h = self._selected_host()
         if h and QMessageBox.question(self, "Delete host", f"Delete '{h['name']}'?") == QMessageBox.Yes:
-            self.vault.delete_host(h["id"])
-            self.refresh_tree()
+            if self._vault_change(self.vault.delete_host, h["id"]):
+                self.refresh_tree()
 
     def connect_selected(self):
         h = self._selected_host()
@@ -720,19 +737,29 @@ class MainWindow(QMainWindow):
         if c:
             return out
         # No saved credential: ask (SSH needs at least a username)
-        dlg = AskCredentialsDialog(f"Log in to {h['name']}", out["username"], parent=self)
+        saved_host = bool(h.get("id") and self.vault.get_host(h["id"]))
+        dlg = AskCredentialsDialog(f"Log in to {h['name']}", out["username"], parent=self,
+                                   save_label=None if saved_host else "Save in Credentials for later")
         if dlg.exec() != QDialog.Accepted:
             return None
         out["username"] = dlg.username.text().strip()
         out["password"] = dlg.password.text()
         if not out["username"]:
             return None
-        if dlg.save.isChecked() and h.get("id") and self.vault.get_host(h["id"]):
-            cred = self.vault.upsert_credential({"name": f"{out['username']} @ {h['name']}",
-                                                 "username": out["username"], "password": out["password"]})
-            stored = self.vault.get_host(h["id"])
-            stored["credential_id"] = cred["id"]
-            self.vault.upsert_host(stored)
+        if dlg.save.isChecked():
+            # a saved host is linked to the new credential; for Quick SSH (no saved host) the
+            # credential is still kept, to pick in the Credentials window or a new host
+            try:
+                where = h["name"] if saved_host else h["host"]  # Quick SSH names are user@host already
+                cred = self.vault.upsert_credential({"name": f"{out['username']} @ {where}",
+                                                     "username": out["username"],
+                                                     "password": out["password"]})
+                stored = self.vault.get_host(h["id"]) if saved_host else None
+                if stored is not None:
+                    self.vault.upsert_host(dict(stored, credential_id=cred["id"]))
+                self.statusBar().showMessage(f"Saved credential '{cred['name']}'", 6000)
+            except VaultError as e:
+                QMessageBox.warning(self, "Not saved", f"{e}\n\nConnecting without saving the credential.")
         return out
 
     def connect_host(self, h: dict | None):
@@ -817,8 +844,11 @@ class MainWindow(QMainWindow):
             return
         h = dlg.host()
         if dlg.save.isChecked():
-            h = self.vault.upsert_host(h)
-            self.refresh_tree()
+            try:
+                h = self.vault.upsert_host(h)
+                self.refresh_tree()
+            except VaultError as e:
+                QMessageBox.warning(self, "Not saved", f"{e}\n\nOpening the console without saving it.")
         self._open_serial(h)
 
     def open_local_terminal(self, shell_key: str | None = None):
@@ -911,7 +941,12 @@ class MainWindow(QMainWindow):
         if not self.vault.is_unlocked or self._locking:
             return
         mins = int(self.vault.settings.get("auto_lock_minutes", 0) or 0)
-        if mins and time.monotonic() - self.activity.last > mins * 60:
+        if not mins:
+            return
+        idle = foreground_input_idle_seconds()  # typing in a Windows RDP tab bypasses Qt
+        if idle is not None:
+            self.activity.last = max(self.activity.last, time.monotonic() - idle)
+        if time.monotonic() - self.activity.last > mins * 60:
             self.lock()
 
     def lock(self):

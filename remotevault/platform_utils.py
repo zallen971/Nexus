@@ -126,3 +126,34 @@ def child_environment() -> dict[str, str]:
         for k in [k for k in env if k.startswith("_PYI_") or k == "_MEIPASS2"]:
             env.pop(k, None)
     return env
+
+
+def foreground_input_idle_seconds() -> float | None:
+    """Windows only: seconds since the last keyboard or mouse input, if a window of this
+    process is in front. Input to the Remote Desktop control (RDP tabs) never reaches Qt,
+    so auto-lock checks this too. None elsewhere, or when another app is in front."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value != os.getpid():
+            return None
+        info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+        if not user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        kernel32.GetTickCount.restype = wintypes.DWORD
+        return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+    except Exception:  # noqa: BLE001
+        return None

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import copy
+from contextlib import contextmanager
 import json
 import os
 import secrets
@@ -58,6 +59,11 @@ class VaultError(Exception):
 
 class WrongPassword(VaultError):
     pass
+
+
+class VaultSaveError(VaultError):
+    """The vault file couldn't be written (disk full, no permission, file locked...).
+    The change that was being saved has been undone in memory."""
 
 
 def default_vault_path() -> str:
@@ -165,7 +171,11 @@ class Vault:
         self._key = self._key_from_header(password, header)
         self._header = header
         self.data = _empty_data()
-        self.save()
+        try:
+            self.save()
+        except BaseException:
+            self._key = self._header = self.data = None  # still no vault: stay locked
+            raise
 
     def _read_file(self) -> tuple[dict, dict]:
         try:
@@ -228,6 +238,25 @@ class Vault:
     def save(self) -> None:
         if not self.is_unlocked:
             raise VaultError("Vault is locked.")
+        try:
+            self._write()
+        except OSError as e:
+            raise VaultSaveError(f"Couldn't save the vault file:\n{e}") from e
+
+    @contextmanager
+    def _change(self):
+        """Apply a change and save it. If saving fails, the change is undone in memory too,
+        so the app never shows (or saves later) something that isn't in the file, and
+        trying again can't add a second copy."""
+        before = copy.deepcopy(self.data)
+        try:
+            yield
+            self.save()
+        except BaseException:
+            self.data = before
+            raise
+
+    def _write(self) -> None:
         nonce = secrets.token_bytes(12)
         plain = json.dumps(self.data, separators=(",", ":")).encode("utf-8")
         ct = AESGCM(self._key).encrypt(nonce, plain, self._aad(self._header))
@@ -344,18 +373,18 @@ class Vault:
     def upsert_host(self, host: dict) -> dict:
         host = copy.deepcopy(host)
         host.setdefault("id", new_id())
-        for i, h in enumerate(self.hosts):
-            if h["id"] == host["id"]:
-                self.hosts[i] = host
-                break
-        else:
-            self.hosts.append(host)
-        self.save()
+        with self._change():
+            for i, h in enumerate(self.hosts):
+                if h["id"] == host["id"]:
+                    self.hosts[i] = host
+                    break
+            else:
+                self.hosts.append(host)
         return host
 
     def delete_host(self, host_id: str) -> None:
-        self.data["hosts"] = [h for h in self.hosts if h["id"] != host_id]
-        self.save()
+        with self._change():
+            self.data["hosts"] = [h for h in self.hosts if h["id"] != host_id]
 
     def get_credential(self, cred_id: str | None) -> dict | None:
         if not cred_id:
@@ -365,21 +394,21 @@ class Vault:
     def upsert_credential(self, cred: dict) -> dict:
         cred = copy.deepcopy(cred)
         cred.setdefault("id", new_id())
-        for i, c in enumerate(self.credentials):
-            if c["id"] == cred["id"]:
-                self.credentials[i] = cred
-                break
-        else:
-            self.credentials.append(cred)
-        self.save()
+        with self._change():
+            for i, c in enumerate(self.credentials):
+                if c["id"] == cred["id"]:
+                    self.credentials[i] = cred
+                    break
+            else:
+                self.credentials.append(cred)
         return cred
 
     def delete_credential(self, cred_id: str) -> None:
-        self.data["credentials"] = [c for c in self.credentials if c["id"] != cred_id]
-        for h in self.hosts:
-            if h.get("credential_id") == cred_id:
-                h["credential_id"] = None
-        self.save()
+        with self._change():
+            self.data["credentials"] = [c for c in self.credentials if c["id"] != cred_id]
+            for h in self.hosts:
+                if h.get("credential_id") == cred_id:
+                    h["credential_id"] = None
 
     def hosts_using_credential(self, cred_id: str) -> list[dict]:
         return [h for h in self.hosts if h.get("credential_id") == cred_id]
@@ -400,18 +429,18 @@ class Vault:
         note.setdefault("id", new_id())
         note.setdefault("created", now)
         note["updated"] = now
-        for i, n in enumerate(self.notes):
-            if n["id"] == note["id"]:
-                self.notes[i] = note
-                break
-        else:
-            self.notes.append(note)
-        self.save()
+        with self._change():
+            for i, n in enumerate(self.notes):
+                if n["id"] == note["id"]:
+                    self.notes[i] = note
+                    break
+            else:
+                self.notes.append(note)
         return note
 
     def delete_note(self, note_id: str) -> None:
-        self.data["notes"] = [n for n in self.notes if n["id"] != note_id]
-        self.save()
+        with self._change():
+            self.data["notes"] = [n for n in self.notes if n["id"] != note_id]
 
     # ----------------------------------------------------------- known hosts
     @staticmethod
@@ -422,12 +451,12 @@ class Vault:
         return self.data["known_hosts"].get(self.known_host_key(host, port))
 
     def set_known_host(self, host: str, port: int, key_type: str, key_b64: str) -> None:
-        self.data["known_hosts"][self.known_host_key(host, port)] = {"type": key_type, "key": key_b64}
-        self.save()
+        with self._change():
+            self.data["known_hosts"][self.known_host_key(host, port)] = {"type": key_type, "key": key_b64}
 
     def forget_known_host(self, host: str, port: int) -> None:
-        self.data["known_hosts"].pop(self.known_host_key(host, port), None)
-        self.save()
+        with self._change():
+            self.data["known_hosts"].pop(self.known_host_key(host, port), None)
 
 
 # ------------------------------------------------------------ single instance
