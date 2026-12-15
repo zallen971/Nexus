@@ -31,7 +31,7 @@ jobs:
             runner: windows-11-arm
             arch: arm64
           - label: macOS-AppleSilicon
-            runner: macos-14
+            runner: macos-15
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -106,7 +106,7 @@ jobs:
 
           **Windows:** save the exe somewhere permanent (for example a Nexus folder in your user folder) and run it. It isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
 
-          **Mac:** unzip, and drag **Nexus.app** to Applications. It isn't signed by Apple, so the first time macOS refuses to open it: open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Nexus message.
+          **Mac:** unzip, and drag **Nexus.app** to Applications. It isn't signed by Apple, so the first time macOS refuses to open it: open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Nexus message. RDP tabs need macOS 15 (Sequoia) or newer; on older versions RDP opens in a separate window.
 
           Your vault and settings are stored separately, so replacing the app with a newer version keeps your saved hosts. Nexus checks for new releases and tells you when one is out (Settings > Updates).
           NOTES
