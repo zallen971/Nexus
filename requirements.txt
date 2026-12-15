@@ -3,7 +3,7 @@
 PySide6==6.12.0
 paramiko==5.0.0
 pyte==0.8.2
-cryptography==50.0.2
+cryptography==51.0.1
 pyserial==3.5
 
 # Installed by the packages above. Pinned too, so a new release of one of these can't

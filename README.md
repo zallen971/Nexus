@@ -14,6 +14,8 @@ A personal SSH, RDP and serial-console connection manager for Windows, macOS and
 2. Double-click `setup.bat`.
 3. Double-click `run.bat` to start. On first launch you'll create your master password.
 
+Windows on ARM (Surface Pro X, Surface Laptop/Pro with Snapdragon): use the **ARM64** installer from python.org. Every pinned package has a ready-made ARM64 build, so setup needs no compilers. If `setup.bat` ever stops with "Preparing metadata ... error" on a package, that version has no ARM64 build for your Python version: try the previous Python release, or tell whoever maintains `requirements.txt` which package failed.
+
 Optional: `build.bat` builds `Nexus.exe`, installs it to `%LOCALAPPDATA%\Programs\Nexus`, and adds a Start Menu shortcut. To pin it, search Nexus in Start, right-click it and choose **Pin to taskbar**. Your vault is stored separately (in `%APPDATA%`), so rebuilding never touches your saved hosts.
 
 ## Setup on a Mac (one time)
