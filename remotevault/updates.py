@@ -71,6 +71,17 @@ def releases_page(info: dict | None = None) -> str:
     return f"https://github.com/{repo}/releases/latest"
 
 
+def release_install_hint() -> str:
+    """How a downloaded installer updates this copy, for this OS."""
+    if IS_WINDOWS:
+        return ("Get the Setup file for your PC (x64, or ARM64 for a Surface or other Snapdragon PC); "
+                "running it updates Nexus in place. Your vault and settings aren't touched.")
+    if IS_MAC:
+        return ("Open the .dmg and drag Nexus onto Applications, replacing the old copy. "
+                "Your vault and settings aren't touched.")
+    return "Your vault and settings aren't touched."
+
+
 def version_text() -> str:
     info = build_info()
     commit = (info.get("commit") or "")[:7] or "unknown"
@@ -264,8 +275,7 @@ def start_update() -> None:
 def manual_steps() -> str:
     info = build_info()
     if info.get("release"):
-        return f"download the new version from {releases_page(info)} and use it in place of this one. " \
-            "Your vault and settings aren't touched."
+        return f"download the new installer from {releases_page(info)} and run it. " + release_install_hint()
     repo = info.get("repo_dir") or "the Nexus source folder"
     build = "build.bat" if IS_WINDOWS else "./build.sh"
     if IS_FROZEN:

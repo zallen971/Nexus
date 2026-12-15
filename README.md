@@ -44,11 +44,16 @@ The check uses that source folder and your normal git sign-in (a private reposit
 
 ### Download a ready-made build (GitHub Releases)
 
-Instead of setting up Python and building, you can download Nexus from the repository's **Releases** page: an exe for Windows (x64, or ARM64 for Surface and other Snapdragon PCs) and a zip with `Nexus.app` for Macs with Apple Silicon. The builds aren't code-signed, so Windows SmartScreen and macOS ask you to confirm the first time (the release notes say how). Downloaded builds check for new releases instead of the main branch, and **Update available** opens the download page.
+Instead of setting up Python and building, you can download an installer from the repository's **Releases** page:
+
+- **Windows** (x64, or ARM64 for Surface and other Snapdragon PCs): a Setup file that installs Nexus for your user (no admin needed) in `%LOCALAPPDATA%\Programs\Nexus`, the same place `build.bat` uses, with a Start Menu shortcut. Remove it in **Settings > Apps**. Running a newer Setup updates it in place.
+- **Mac** (Apple Silicon): a `.dmg`; open it and drag Nexus onto Applications.
+
+The installers aren't code-signed, so Windows SmartScreen and macOS ask you to confirm the first time (the release notes say how). Installed copies check for new releases instead of the main branch, and **Update available** opens the download page. Installing or uninstalling never touches your vault.
 
 On a work computer, your organization's security policy (for example Windows Device Guard / App Control) may block unsigned programs, including a downloaded or self-built Nexus.exe and the build tools. That's set by IT: ask them whether Nexus is allowed, and to approve it if so.
 
-To publish a release, push a version tag: `git tag v1.0.0` then `git push origin v1.0.0`. The **Release** workflow (`.github/workflows/release.yml`) builds all three on GitHub and attaches them to a new release, usually within 15 minutes. **Run workflow** on the Actions tab builds them without publishing, to test a build.
+To publish a release, push a version tag: `git tag v1.0.0` then `git push origin v1.0.0`. The **Release** workflow (`.github/workflows/release.yml`) builds the three installers on GitHub (the Windows one from `installer/Nexus.iss`), tests each one (install, check, uninstall) and attaches them to a new release, usually within 20 minutes. Pushes to `claude/` branches and **Run workflow** on the Actions tab build and test them without publishing.
 
 ### Using the same vault on more than one computer
 

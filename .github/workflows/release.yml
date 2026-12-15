@@ -1,13 +1,18 @@
-# Builds Nexus for Windows (x64 and ARM64) and macOS (Apple Silicon) and publishes them as a
-# GitHub release. To make a release: push a version tag, e.g.
-#   git tag v1.0.0 && git push origin v1.0.0
-# "Run workflow" on the Actions tab builds the same files without publishing (to test a build;
-# download them from the run's Artifacts).
+# Builds the Nexus installers and publishes them as a GitHub release:
+#   Windows x64 and ARM64: Setup.exe (Inno Setup, installer/Nexus.iss)
+#   macOS (Apple Silicon): .dmg (drag Nexus to Applications)
+# Each installer is tested on GitHub's machines (installed, checked, uninstalled) before
+# anything is published.
+#
+# To make a release: push a version tag, e.g.   git tag v1.0.1 && git push origin v1.0.1
+# Pushes to claude/** branches, and "Run workflow" on the Actions tab, build and test the same
+# installers without publishing.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+    branches: ["claude/**"]
   workflow_dispatch:
 
 permissions:
@@ -57,29 +62,110 @@ jobs:
       - name: Build
         run: pyinstaller --noconfirm Nexus.spec
 
-      - name: Package (Windows)
+      - name: Keep the exe for the installer (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item dist\Nexus.exe "out\Nexus-$env:NEXUS_RELEASE-${{ matrix.label }}.exe"
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-${{ matrix.label }}
+          path: dist/Nexus.exe
+          if-no-files-found: error
 
-      - name: Package (macOS)
+      - name: Make the disk image (macOS)
         if: runner.os == 'macOS'
         run: |
-          mkdir -p out
-          # ditto keeps the app bundle's links and signatures intact (plain zip can break them)
-          ditto -c -k --sequesterRsrc --keepParent dist/Nexus.app "out/Nexus-$NEXUS_RELEASE-${{ matrix.label }}.zip"
+          DMG="Nexus-$NEXUS_RELEASE-${{ matrix.label }}.dmg"
+          mkdir -p out dmg
+          ditto dist/Nexus.app dmg/Nexus.app
+          ln -s /Applications dmg/Applications   # so the window shows "drag Nexus to Applications"
+          # hdiutil on CI machines sometimes fails with "Resource busy": try a few times
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname "Nexus" -srcfolder dmg -fs HFS+ -format UDZO -ov "out/$DMG" && break
+            echo "hdiutil failed, retrying in 10 s"; sleep 10
+          done
+          test -f "out/$DMG"
+
+      - name: Test the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          MNT=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" out/*.dmg
+          test -x "$MNT/Nexus.app/Contents/MacOS/Nexus"
+          test -f "$MNT/Nexus.app/Contents/Frameworks/remotevault/native/librvrdp.dylib"
+          test -L "$MNT/Applications"
+          codesign --verify --deep "$MNT/Nexus.app" && echo "signature (ad-hoc) is intact"
+          hdiutil detach "$MNT"
+
+      - name: Keep the disk image (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: out/*.dmg
+          if-no-files-found: error
+
+  windows-installers:
+    name: Build Windows installers
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: exe-*
+          path: exes
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installers
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc.exe).Source }
+          $version = $env:NEXUS_RELEASE.TrimStart("v")
+          foreach ($pair in @(@("Windows-x64", "x64"), @("Windows-ARM64", "arm64"))) {
+            $label, $arch = $pair
+            $exe = Resolve-Path "exes\exe-$label\Nexus.exe"
+            & $iscc "/DAppVersion=$version" "/DArch=$arch" "/DSourceExe=$exe" `
+                    "/DOutputBase=Nexus-$env:NEXUS_RELEASE-$label-Setup" installer\Nexus.iss
+            if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $label" }
+          }
+          Get-ChildItem out
+
+      - name: Test the x64 installer
+        shell: pwsh
+        run: ./installer/test-install.ps1 (Resolve-Path "out\*-Windows-x64-Setup.exe")
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Nexus-${{ matrix.label }}
-          path: out/*
+          name: release-Windows-x64
+          path: out/*-Windows-x64-Setup.exe
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-Windows-ARM64
+          path: out/*-Windows-ARM64-Setup.exe
+          if-no-files-found: error
+
+  test-arm64-installer:
+    name: Test Windows ARM64 installer
+    needs: windows-installers
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-Windows-ARM64
+          path: out
+      - name: Install, check and uninstall
+        shell: pwsh
+        run: ./installer/test-install.ps1 (Resolve-Path "out\*-Windows-ARM64-Setup.exe")
 
   release:
     name: Publish release
-    needs: build
+    needs: [build, windows-installers, test-arm64-installer]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -87,6 +173,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: out
           merge-multiple: true
 
@@ -98,17 +185,17 @@ jobs:
           cat > notes.md <<NOTES
           ## Downloads
 
-          | Computer | File |
+          | Computer | Installer |
           |---|---|
-          | Windows PC (Intel / AMD) | \`Nexus-$TAG-Windows-x64.exe\` |
-          | Windows on ARM (Surface with Snapdragon, etc.) | \`Nexus-$TAG-Windows-ARM64.exe\` |
-          | Mac with Apple Silicon (M1 or newer) | \`Nexus-$TAG-macOS-AppleSilicon.zip\` |
+          | Windows PC (Intel / AMD) | \`Nexus-$TAG-Windows-x64-Setup.exe\` |
+          | Windows on ARM (Surface with Snapdragon, etc.) | \`Nexus-$TAG-Windows-ARM64-Setup.exe\` |
+          | Mac with Apple Silicon (M1 or newer) | \`Nexus-$TAG-macOS-AppleSilicon.dmg\` |
 
-          **Windows:** save the exe somewhere permanent (for example a Nexus folder in your user folder) and run it. It isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
+          **Windows:** run the Setup file. It installs Nexus for your user (no admin needed), adds it to the Start Menu, and can be removed in **Settings > Apps**. Running a newer Setup updates it in place. The installer isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
 
-          **Mac:** unzip, and drag **Nexus.app** to Applications. It isn't signed by Apple, so the first time macOS refuses to open it: open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Nexus message. RDP tabs need macOS 15 (Sequoia) or newer; on older versions RDP opens in a separate window.
+          **Mac:** open the .dmg and drag **Nexus** onto **Applications**. It isn't signed by Apple, so the first time macOS refuses to open it: open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Nexus message. RDP tabs need macOS 15 (Sequoia) or newer; on older versions RDP opens in a separate window.
 
-          Your vault and settings are stored separately, so replacing the app with a newer version keeps your saved hosts. Nexus checks for new releases and tells you when one is out (Settings > Updates).
+          Your vault and settings are stored separately, so installing a newer version (or uninstalling) never touches your saved hosts. Nexus checks for new releases and tells you when one is out (Settings > Updates).
           NOTES
           ls -l out
           gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --verify-tag \

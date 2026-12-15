@@ -1151,8 +1151,8 @@ class MainWindow(QMainWindow):
                               f"Nexus {status.version} is available (you have "
                               f"{updates.build_info().get('release') or 'an older version'})."
                               + (f"\n\nWhat's new:\n{changes}" if changes else ""), parent=self)
-            box.setInformativeText("Download it from the GitHub releases page and use it in place of "
-                                   "this copy. Your vault and settings aren't touched.")
+            box.setInformativeText("Download the installer from the GitHub releases page. "
+                                   + updates.release_install_hint())
             go = box.addButton("Open download page", QMessageBox.AcceptRole)
             box.setDefaultButton(go)
             box.addButton("Later", QMessageBox.RejectRole)
