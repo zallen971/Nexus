@@ -42,6 +42,14 @@ Nexus checks the **main** branch on GitHub shortly after it starts and twice a d
 
 The check uses that source folder and your normal git sign-in (a private repository works), so keep the folder where it is. If it's moved or deleted, clone the repository again and run the build script once. You can also update by hand at any time: `git pull`, then `build.bat` / `./build.sh`. A copy built before update checks were added needs one update by hand.
 
+### Download a ready-made build (GitHub Releases)
+
+Instead of setting up Python and building, you can download Nexus from the repository's **Releases** page: an exe for Windows (x64, or ARM64 for Surface and other Snapdragon PCs) and a zip with `Nexus.app` for Macs with Apple Silicon. The builds aren't code-signed, so Windows SmartScreen and macOS ask you to confirm the first time (the release notes say how). Downloaded builds check for new releases instead of the main branch, and **Update available** opens the download page.
+
+On a work computer, your organization's security policy (for example Windows Device Guard / App Control) may block unsigned programs, including a downloaded or self-built Nexus.exe and the build tools. That's set by IT: ask them whether Nexus is allowed, and to approve it if so.
+
+To publish a release, push a version tag: `git tag v1.0.0` then `git push origin v1.0.0`. The **Release** workflow (`.github/workflows/release.yml`) builds all three on GitHub and attaches them to a new release, usually within 15 minutes. **Run workflow** on the Actions tab builds them without publishing, to test a build.
+
 ### Using the same vault on more than one computer
 
 Copy `vault.rvault` from one computer to the other (see **Vault file** below for the locations) and unlock it with the same master password. Hosts, credentials, SSH keys and notes all come across. The copies don't sync, so pick one as the main copy, or keep it in a synced folder and start the app with `--vault <path>`. Don't edit it on two machines at the same time. Terminal fonts that only exist on one OS fall back to a similar one on the other.

@@ -21,11 +21,19 @@ def _git(*args):
 
 # Which commit this build is, and where its source folder is: Help > Check for updates
 # compares it with the main branch on GitHub, and updates by running update.bat / update.sh there.
+# Release builds (NEXUS_RELEASE=v1.2.3, set by .github/workflows/release.yml) record the version
+# and repository instead: they check GitHub Releases, as there's no source folder on the user's PC.
+release = os.environ.get("NEXUS_RELEASE", "").strip()
 os.makedirs("build", exist_ok=True)
 build_info = os.path.join("build", "build_info.json")
+info = {"commit": _git("rev-parse", "HEAD"), "built": datetime.now().isoformat(timespec="seconds")}
+if release:
+    info.update(release=release, repo=os.environ.get("GITHUB_REPOSITORY") or "zallen971/Nexus")
+else:
+    info["repo_dir"] = os.path.abspath(SPECPATH)
 with open(build_info, "w", encoding="utf-8") as f:
-    json.dump({"commit": _git("rev-parse", "HEAD"), "repo_dir": os.path.abspath(SPECPATH),
-               "built": datetime.now().isoformat(timespec="seconds")}, f)
+    json.dump(info, f)
+version = release.lstrip("v") if release else "1.0.0"
 
 binaries = []
 hiddenimports = []
@@ -87,7 +95,7 @@ else:
             info_plist={
                 "CFBundleName": "Nexus",
                 "CFBundleDisplayName": "Nexus",
-                "CFBundleShortVersionString": "1.0.0",
+                "CFBundleShortVersionString": version,
                 "NSHighResolutionCapable": True,
                 "LSMinimumSystemVersion": "12.0",
                 "NSHumanReadableCopyright": "",

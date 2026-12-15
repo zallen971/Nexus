@@ -862,10 +862,15 @@ class SettingsDialog(QDialog):
         self.check_updates = QCheckBox("Check for updates automatically")
         self.check_updates.setChecked(bool(s.get("check_updates", True)))
         ul.addWidget(self.check_updates)
-        repo = updates.build_info().get("repo_dir") or "unknown"
-        upd_note = QLabel(f"Compares this copy ({updates.version_text()}) with the main branch on "
-                          f"GitHub, using the source folder it was built from: {repo}. "
-                          "Help > Check for updates checks now.")
+        if updates.is_release():
+            upd_note = QLabel(f"Compares this copy ({updates.version_text()}) with the latest release "
+                              "on GitHub, and tells you when a newer one is out. "
+                              "Help > Check for updates checks now.")
+        else:
+            repo = updates.build_info().get("repo_dir") or "unknown"
+            upd_note = QLabel(f"Compares this copy ({updates.version_text()}) with the main branch on "
+                              f"GitHub, using the source folder it was built from: {repo}. "
+                              "Help > Check for updates checks now.")
         upd_note.setObjectName("hint")
         upd_note.setWordWrap(True)
         ul.addWidget(upd_note)

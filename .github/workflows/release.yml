@@ -1,0 +1,115 @@
+# Builds Nexus for Windows (x64 and ARM64) and macOS (Apple Silicon) and publishes them as a
+# GitHub release. To make a release: push a version tag, e.g.
+#   git tag v1.0.0 && git push origin v1.0.0
+# "Run workflow" on the Actions tab builds the same files without publishing (to test a build;
+# download them from the run's Artifacts).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # release builds check GitHub Releases for updates (see Nexus.spec / remotevault/updates.py)
+  NEXUS_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-dev' }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows-x64
+            runner: windows-latest
+            arch: x64
+          - label: Windows-ARM64
+            runner: windows-11-arm
+            arch: arm64
+          - label: macOS-AppleSilicon
+            runner: macos-14
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          architecture: ${{ matrix.arch }}
+
+      - name: Install requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary=:all: -r requirements.txt pyinstaller==6.22.3
+
+      - name: Build the RDP tab helper (FreeRDP)
+        if: runner.os == 'macOS'
+        run: |
+          brew install freerdp
+          bash ./build_native.sh
+          test -f remotevault/native/librvrdp.dylib || { echo "RDP tab helper wasn't built"; exit 1; }
+
+      - name: Build
+        run: pyinstaller --noconfirm Nexus.spec
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist\Nexus.exe "out\Nexus-$env:NEXUS_RELEASE-${{ matrix.label }}.exe"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p out
+          # ditto keeps the app bundle's links and signatures intact (plain zip can break them)
+          ditto -c -k --sequesterRsrc --keepParent dist/Nexus.app "out/Nexus-$NEXUS_RELEASE-${{ matrix.label }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nexus-${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<NOTES
+          ## Downloads
+
+          | Computer | File |
+          |---|---|
+          | Windows PC (Intel / AMD) | \`Nexus-$TAG-Windows-x64.exe\` |
+          | Windows on ARM (Surface with Snapdragon, etc.) | \`Nexus-$TAG-Windows-ARM64.exe\` |
+          | Mac with Apple Silicon (M1 or newer) | \`Nexus-$TAG-macOS-AppleSilicon.zip\` |
+
+          **Windows:** save the exe somewhere permanent (for example a Nexus folder in your user folder) and run it. It isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
+
+          **Mac:** unzip, and drag **Nexus.app** to Applications. It isn't signed by Apple, so the first time macOS refuses to open it: open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Nexus message.
+
+          Your vault and settings are stored separately, so replacing the app with a newer version keeps your saved hosts. Nexus checks for new releases and tells you when one is out (Settings > Updates).
+          NOTES
+          ls -l out
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Nexus $TAG" --notes-file notes.md

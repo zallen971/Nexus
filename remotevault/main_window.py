@@ -8,8 +8,8 @@ import time
 
 import os
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QHeaderView,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStyledItemDelegate, QTabBar,
@@ -1146,6 +1146,20 @@ class MainWindow(QMainWindow):
         more = status.count - len(status.commits)
         if more > 0:
             changes += f"\n  ...and {more} more"
+        if status.url:  # a release build: the new version is downloaded from the releases page
+            box = QMessageBox(QMessageBox.Information, "Update available",
+                              f"Nexus {status.version} is available (you have "
+                              f"{updates.build_info().get('release') or 'an older version'})."
+                              + (f"\n\nWhat's new:\n{changes}" if changes else ""), parent=self)
+            box.setInformativeText("Download it from the GitHub releases page and use it in place of "
+                                   "this copy. Your vault and settings aren't touched.")
+            go = box.addButton("Open download page", QMessageBox.AcceptRole)
+            box.setDefaultButton(go)
+            box.addButton("Later", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is go:
+                QDesktopServices.openUrl(QUrl(status.url))
+            return
         box = QMessageBox(QMessageBox.Information, "Update available",
                           "A newer version of Nexus is on GitHub."
                           + (f"\n\nWhat's new:\n{changes}" if changes else ""), parent=self)

@@ -1,5 +1,11 @@
 """Checking for a newer Nexus on GitHub, and updating to it.
 
+Two kinds of build:
+- Release builds (downloaded from the GitHub Releases page, built by
+  .github/workflows/release.yml): the check compares this version with the latest release,
+  and updating opens the download page.
+- Builds made on your own computer from a git checkout (the rest of this note).
+
 Nexus is built from a git checkout (build.bat / build.sh), so the check uses that checkout:
 the build records which commit it was made from and where the checkout is
 (build_info.json, written by Nexus.spec). Checking runs `git fetch` there and compares with
@@ -13,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -23,6 +30,7 @@ from dataclasses import dataclass, field
 from .platform_utils import IS_FROZEN, IS_MAC, IS_WINDOWS, child_environment
 
 REMOTE, BRANCH = "origin", "main"
+DEFAULT_REPO = "zallen971/Nexus"  # where release builds look for newer releases
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -32,10 +40,13 @@ class UpdateStatus:
     message: str = ""
     commits: list[str] = field(default_factory=list)  # subjects of the new commits, newest first
     count: int = 0
+    version: str = ""  # release builds: the newer release's tag
+    url: str = ""      # release builds: its download page
 
 
 def build_info() -> dict:
-    """{'commit', 'repo_dir', 'built', 'source'}: what this copy of Nexus was built from."""
+    """{'commit', 'repo_dir', 'built', 'source'} (plus 'release' and 'repo' for release
+    builds): what this copy of Nexus was built from."""
     if IS_FROZEN:
         try:
             with open(os.path.join(HERE, "build_info.json"), encoding="utf-8") as f:
@@ -50,9 +61,21 @@ def build_info() -> dict:
             "built": "", "source": True}
 
 
+def is_release() -> bool:
+    """Downloaded from GitHub Releases (rather than built from a checkout on this computer)."""
+    return bool(build_info().get("release"))
+
+
+def releases_page(info: dict | None = None) -> str:
+    repo = (info or build_info()).get("repo") or DEFAULT_REPO
+    return f"https://github.com/{repo}/releases/latest"
+
+
 def version_text() -> str:
     info = build_info()
     commit = (info.get("commit") or "")[:7] or "unknown"
+    if info.get("release"):
+        return f"{info['release']} ({commit})"
     if info.get("source"):
         return f"{commit} (running from source)"
     built = (info.get("built") or "").replace("T", " ")[:16]
@@ -97,9 +120,70 @@ def _git_error(text: str) -> str:
     return lines[-1] if lines else "no details"
 
 
+def _version_key(tag: str) -> tuple:
+    """'v1.10.2' -> (1, 10, 2), so versions compare as numbers. Anything after the numbers
+    (like '-beta') sorts before the plain version."""
+    m = re.match(r"v?(\d+(?:\.\d+)*)(.*)", tag.strip())
+    if not m:
+        return ()
+    nums = tuple(int(n) for n in m.group(1).split("."))
+    nums += (0,) * (4 - len(nums))
+    return nums + ((0,) if m.group(2) else (1,))
+
+
+def _fetch_json(url: str, timeout: float = 20) -> dict:
+    """GET a GitHub API URL. On a Mac, curl is used: it trusts the system's certificates,
+    which a bundled Python can't find there. Raises OSError with a short reason."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Nexus-update-check"}
+    if IS_MAC and os.path.exists("/usr/bin/curl"):
+        try:
+            r = subprocess.run(["/usr/bin/curl", "-sS", "-L", "--max-time", str(int(timeout)), "-w", "\n%{http_code}",
+                                *sum((["-H", f"{k}: {v}"] for k, v in headers.items()), []), url],
+                               capture_output=True, text=True, timeout=timeout + 5, stdin=subprocess.DEVNULL,
+                               env=child_environment())
+        except (OSError, subprocess.SubprocessError) as e:
+            raise OSError(str(e)) from e
+        if r.returncode != 0:
+            raise OSError((r.stderr.strip().splitlines() or ["curl failed"])[-1])
+        body, _, code = r.stdout.rpartition("\n")
+        if code != "200":
+            raise OSError(f"HTTP {code}")
+        return json.loads(body)
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise OSError(f"HTTP {e.code}") from e
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        raise OSError(str(getattr(e, "reason", e))) from e
+
+
+def _check_release(info: dict) -> UpdateStatus:
+    """Release builds: compare this version with the latest release on GitHub."""
+    mine = info.get("release") or ""
+    try:
+        latest = _fetch_json(f"https://api.github.com/repos/{info.get('repo') or DEFAULT_REPO}/releases/latest")
+    except OSError as e:
+        if "HTTP 404" in str(e):
+            return UpdateStatus("current")  # no published release yet (or only drafts)
+        return UpdateStatus("error", f"Couldn't reach GitHub to check for updates ({e}).")
+    tag = str(latest.get("tag_name") or "")
+    if not tag or not _version_key(tag) or _version_key(tag) <= _version_key(mine):
+        return UpdateStatus("current")
+    notes = [ln.strip().lstrip("-*• ").strip() for ln in str(latest.get("body") or "").splitlines()]
+    notes = [ln for ln in notes if ln and not ln.startswith("#")]
+    return UpdateStatus("available", commits=notes[:15], count=0, version=tag,
+                        url=str(latest.get("html_url") or releases_page(info)))
+
+
 def check() -> UpdateStatus:
-    """Compare this copy with the main branch on GitHub. Slow (network): call it off the UI thread."""
+    """Compare this copy with GitHub: the latest release for release builds, otherwise the
+    main branch. Slow (network): call it off the UI thread."""
     info = build_info()
+    if info.get("release"):
+        return _check_release(info)
     repo, built = info.get("repo_dir") or "", info.get("commit") or ""
     if not repo or not os.path.isdir(os.path.join(repo, ".git")):
         return UpdateStatus("error", "Can't find the Nexus source folder this copy was built from"
@@ -133,7 +217,10 @@ def check() -> UpdateStatus:
 
 # ---------------------------------------------------------------------- update
 def can_update_automatically() -> bool:
-    """Installed builds update themselves; a copy run from source is updated with git pull."""
+    """Builds made from a checkout update themselves; a copy run from source is updated with
+    git pull, and a release build by downloading the new release."""
+    if is_release():
+        return False
     return IS_FROZEN and (IS_WINDOWS or IS_MAC or _linux_terminal() is not None)
 
 
@@ -175,7 +262,11 @@ def start_update() -> None:
 
 
 def manual_steps() -> str:
-    repo = build_info().get("repo_dir") or "the Nexus source folder"
+    info = build_info()
+    if info.get("release"):
+        return f"download the new version from {releases_page(info)} and use it in place of this one. " \
+            "Your vault and settings aren't touched."
+    repo = info.get("repo_dir") or "the Nexus source folder"
     build = "build.bat" if IS_WINDOWS else "./build.sh"
     if IS_FROZEN:
         return f"In {repo}, run:\n  git pull\n  {build}"
