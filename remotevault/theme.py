@@ -346,6 +346,12 @@ def _draw_glyph(p: QPainter, name: str, r: QRectF, color: str, width: float = 1.
         p.drawArc(QRectF(x + w * .2, y + h * .2, w * .6, h * .6), 30 * 16, 290 * 16)
         p.drawLine(QPointF(x + w * .74, y + h * .14), QPointF(x + w * .76, y + h * .36))
         p.drawLine(QPointF(x + w * .76, y + h * .36), QPointF(x + w * .55, y + h * .36))
+    elif name == "sidebar":  # window with a panel on the left
+        p.drawRoundedRect(QRectF(x + w * .1, y + h * .18, w * .8, h * .64), w * .1, w * .1)
+        p.drawLine(QPointF(x + w * .38, y + h * .18), QPointF(x + w * .38, y + h * .82))
+        for i in range(3):
+            yy = y + h * (.34 + i * .14)
+            p.drawLine(QPointF(x + w * .19, yy), QPointF(x + w * .29, yy))
     elif name == "fullscreen":
         for sx, sy in ((0, 0), (1, 0), (0, 1), (1, 1)):
             ox = x + w * (.18 if sx == 0 else .82)

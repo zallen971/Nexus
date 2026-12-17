@@ -350,6 +350,7 @@ class MainWindow(QMainWindow):
         split.setCollapsible(0, False)
         split.setSizes([300, 1020])
         self.setCentralWidget(split)
+        self._side_width = 300  # width to bring the sidebar back at
         self._fs_tab = None       # an RDP tab shown full screen (macOS / Linux)
         self._fs_restore = None   # what to put back when it leaves full screen
         self._build_toolbar()
@@ -375,6 +376,7 @@ class MainWindow(QMainWindow):
         self._locking = False
 
         self.refresh_tree()
+        self.set_sidebar_visible(bool(self.vault.settings.get("sidebar_visible", True)))
 
     # ------------------------------------------------------------ chrome
     def _build_toolbar(self):
@@ -393,6 +395,15 @@ class MainWindow(QMainWindow):
             a.triggered.connect(slot)
             return a
 
+        # sidebar toggle first, so it's always in the same place (also View > Show sidebar)
+        self.side_btn = QToolButton()
+        self.side_btn.setIcon(line_icon("sidebar", C["text"]))
+        self.side_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.side_btn.setCheckable(True)
+        self.side_btn.setChecked(True)
+        self.side_btn.setFocusPolicy(Qt.NoFocus)
+        self.side_btn.clicked.connect(lambda on: self.set_sidebar_visible(on))
+        tb.addWidget(self.side_btn)
         add("plus", "New host", self.new_host, shortcut_label("Add a saved host (Ctrl+Shift+N)"))
         add("terminal", "Quick SSH", self.quick_connect, shortcut_label("Connect to user@host without saving (Ctrl+Shift+T)"))
         # Terminal: click opens the default shell, the arrow picks a specific one
@@ -543,6 +554,12 @@ class MainWindow(QMainWindow):
         act(s, "Next tab", lambda: self._cycle_tab(1), "Ctrl+Shift+]" if IS_MAC else "Ctrl+Tab")
         act(s, "Previous tab", lambda: self._cycle_tab(-1), "Ctrl+Shift+[" if IS_MAC else "Ctrl+Shift+Tab")
 
+        view = self.menuBar().addMenu("V&iew")
+        self.side_action = act(view, "Show sidebar", lambda: self.set_sidebar_visible(self.side_action.isChecked()),
+                               "Ctrl+Shift+B")
+        self.side_action.setCheckable(True)
+        self.side_action.setChecked(True)
+
         h = self.menuBar().addMenu("&Help")
         act(h, "Keyboard shortcuts", self._show_shortcuts)
         act(h, "RDP log...", self._open_rdp_log)
@@ -554,7 +571,7 @@ class MainWindow(QMainWindow):
 
         focus_search = QAction(self)
         focus_search.setShortcut(QKeySequence("Ctrl+Shift+F"))
-        focus_search.triggered.connect(lambda: (self.search.setFocus(), self.search.selectAll()))
+        focus_search.triggered.connect(self._focus_search)
         self.addAction(focus_search)
 
     def _show_shortcuts(self):
@@ -563,7 +580,7 @@ class MainWindow(QMainWindow):
         tabs = "Cmd+Shift+] / [" if IS_MAC else "Ctrl+Tab / Ctrl+Shift+Tab"
         QMessageBox.information(self, "Shortcuts", (
             f"{L('Ctrl+Shift+N')}\tNew host\n{L('Ctrl+Shift+T')}\tQuick SSH connect\n{L('Ctrl+Shift+S')}\tConsole connect\n"
-            f"{L('Ctrl+Shift+E')}\tLocal terminal\n{L('Ctrl+Shift+F')}\tSearch hosts\n"
+            f"{L('Ctrl+Shift+E')}\tLocal terminal\n{L('Ctrl+Shift+F')}\tSearch hosts\n{L('Ctrl+Shift+B')}\tShow / hide sidebar\n"
             f"{L('Ctrl+Shift+L')}\tLock vault\n{L('Ctrl+Shift+K')}\tCredentials\n{L('Ctrl+Shift+J')}\tNew note\n"
             f"{tabs}\tNext / previous tab\n\n"
             f"In a terminal:\n{copy_paste}\tCopy / paste\nRight-click\tMenu\n"
@@ -671,18 +688,47 @@ class MainWindow(QMainWindow):
         groups = {h.get("group") for h in self.vault.hosts if h.get("group")}
         state = sorted(self._expanded & groups)
         side = "notes" if self.side.currentIndex() == 1 else "hosts"
+        shown = self.side_action.isChecked()
         s = self.vault.settings
-        if s.get("expanded_groups") != state or s.get("side_tab", "hosts") != side:
+        if s.get("expanded_groups") != state or s.get("side_tab", "hosts") != side \
+                or s.get("sidebar_visible", True) != shown:
             s["expanded_groups"] = state
             s["side_tab"] = side
+            s["sidebar_visible"] = shown
             try:
                 self.vault.save()
             except Exception:  # noqa: BLE001 - never block lock/exit over a UI preference
                 pass
 
     def _new_note(self):
+        self.set_sidebar_visible(True)
         self.side.setCurrentIndex(1)
         self.notes.new_note()
+
+    def _focus_search(self):
+        self.set_sidebar_visible(True)
+        self.side.setCurrentIndex(0)
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def set_sidebar_visible(self, visible: bool):
+        """Show or hide the Hosts / Notes sidebar, so a session (an RDP desktop especially)
+        gets the whole width. Remembered between launches (saved with the other UI state)."""
+        if self._fs_tab is not None:
+            self.exit_tab_fullscreen()  # full screen hides it anyway: come back to the normal window
+        if visible == self.side.isHidden():  # (isHidden: works before the window is shown, too)
+            if not visible:
+                self._side_width = max(180, self.split.sizes()[0])
+            self.side.setVisible(visible)
+            if visible:
+                total = sum(self.split.sizes()) or self.split.width()
+                self.split.setSizes([self._side_width, max(200, total - self._side_width)])
+        for w in (self.side_action, self.side_btn):
+            w.blockSignals(True)
+            w.setChecked(visible)
+            w.blockSignals(False)
+        tip = "Hide the sidebar for more room" if visible else "Show the sidebar (hosts and notes)"
+        self.side_btn.setToolTip(shortcut_label(f"{tip} (Ctrl+Shift+B)"))
 
     def _selected_host(self) -> dict | None:
         it = self.tree.currentItem()

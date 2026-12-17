@@ -82,6 +82,7 @@ Copy `vault.rvault` from one computer to the other (see **Vault file** below for
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also right-click menu, middle-click paste) |
 | Shift+PgUp / PgDn, mouse wheel, trackpad | Scrollback |
 | Ctrl+mouse wheel | Font size |
+| Ctrl+Shift+B | Show / hide the sidebar (also the toolbar's first button and **View > Show sidebar**) |
 | Ctrl+Shift+R / D / W | Reconnect / duplicate / close tab |
 | Enter (after disconnect) | Reconnect |
 
@@ -130,7 +131,7 @@ Each tab keeps 5,000 lines of scrollback, stored compactly (a few MB even for wi
 
 On Windows, tabs host Microsoft's own Remote Desktop control. On macOS and Linux they are drawn by FreeRDP through a small helper library (`remotevault/native/rvrdp.c`, built by `build_native.sh`); if the helper isn't built, RDP opens in a separate window and the status bar says why. The notes below apply to both unless stated.
 
-- The remote desktop resizes to fit the tab. On high-DPI screens like a Surface, it starts scaled and switches to sharp, native resolution a moment after you log in. That needs Windows 8.1 / Server 2012 R2 or newer on the remote side; older servers stay scaled. Moving the window to a screen with different scaling (for example from a laptop to an external monitor), or changing the scale in your OS settings, updates the remote desktop's resolution and text size to match.
+- The remote desktop resizes to fit the tab. For more room, hide the sidebar with the toolbar's first button (or Ctrl+Shift+B, Cmd+Shift+B on a Mac); Nexus remembers it. On Windows, while you're typing in a session the keyboard goes to the remote PC, so use the button there. On high-DPI screens like a Surface, it starts scaled and switches to sharp, native resolution a moment after you log in. That needs Windows 8.1 / Server 2012 R2 or newer on the remote side; older servers stay scaled. Moving the window to a screen with different scaling (for example from a laptop to an external monitor), or changing the scale in your OS settings, updates the remote desktop's resolution and text size to match.
 - **Full screen** button (on macOS and Linux also Ctrl+Shift+Enter, Cmd+Shift+Enter on a Mac): the remote desktop fills the screen. On Windows the normal Remote Desktop bar appears at the top of the screen so you can return to the tab. On macOS and Linux the sidebar, toolbar, tabs and status bar are hidden too; move the mouse to the top edge for a bar with **Send keys**, **Exit full screen** and **Disconnect**, or press the shortcut again. Switching tabs, disconnecting or locking also leaves full screen, and the window goes back to the size it was.
 - When you click inside a session, the keyboard goes to the remote PC. Use the mouse to switch tabs. On Windows, Ctrl+Alt+End sends Ctrl+Alt+Del to the remote PC; on macOS and Linux use the tab's **Send keys** menu.
 - To use a separate window for a host, Edit the host and set **RDP options > Open in** to the separate-window option. On Windows that is the classic Remote Desktop window; on macOS and Linux it is the FreeRDP client (`sdl-freerdp` on a Mac, `xfreerdp` on Linux, found on your PATH), or Microsoft's Windows App on a Mac without FreeRDP. Set `NEXUS_FREERDP=/path/to/client` to use a specific client.
