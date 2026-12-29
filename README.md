@@ -54,7 +54,7 @@ The installers aren't code-signed, so Windows SmartScreen and macOS ask you to c
 
 On a work computer, your organization's security policy (for example Windows Device Guard / App Control) may block unsigned programs, including a downloaded or self-built Nexus.exe and the build tools. That's set by IT: ask them whether Nexus is allowed, and to approve it if so.
 
-To publish a release, push a version tag: `git tag v1.0.0` then `git push origin v1.0.0`. The **Release** workflow (`.github/workflows/release.yml`) builds the installers on GitHub (Windows from `installer/Nexus.iss`, Linux from `installer/build-deb.sh`), tests each one (install, check, uninstall; the `.deb` on clean Linux Mint 22.3 and 23) and attaches them to a new release, usually within 20 minutes. Pushes to `claude/` branches and **Run workflow** on the Actions tab build and test them without publishing.
+To publish a release, push a version tag: `git tag v1.0.0` then `git push origin v1.0.0`. The **Release** workflow (`.github/workflows/release.yml`) builds the installers on GitHub (Windows from `installer/Nexus.iss`, Linux from `installer/build-deb.sh`), tests each one (install, check, uninstall; the `.deb` on clean Linux Mint 22.3 and Ubuntu 26.04) and attaches them to a new release, usually within 20 minutes. Pushes to `claude/` branches and **Run workflow** on the Actions tab build and test them without publishing.
 
 ### Using the same vault on more than one computer
 

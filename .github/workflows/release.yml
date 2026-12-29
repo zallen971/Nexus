@@ -196,7 +196,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [linuxmintd/mint22.3-amd64, linuxmintd/mint23-amd64]
+        # Linux Mint 22.3, and Ubuntu 26.04 which Linux Mint 23 is built on (the mint23 image is a
+        # pre-release whose package sources are gone)
+        image: [linuxmintd/mint22.3-amd64, ubuntu:26.04]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -204,7 +206,7 @@ jobs:
         with:
           name: release-Linux-x64
           path: out
-      - name: Install, start and remove on a clean Linux Mint
+      - name: Install, start and remove on a clean system
         run: docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }} bash installer/test-deb.sh out/Nexus-$NEXUS_RELEASE-Linux-x64.deb
 
   release:
