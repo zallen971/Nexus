@@ -1,6 +1,7 @@
 # Builds the Nexus installers and publishes them as a GitHub release:
 #   Windows x64 and ARM64: Setup.exe (Inno Setup, installer/Nexus.iss)
 #   macOS (Apple Silicon): .dmg (drag Nexus to Applications)
+#   Linux x64: .deb for Linux Mint 22 / Ubuntu 24.04 and newer (installer/build-deb.sh)
 # Each installer is tested on GitHub's machines (installed, checked, uninstalled) before
 # anything is published.
 #
@@ -38,6 +39,10 @@ jobs:
           - label: macOS-AppleSilicon
             runner: macos-15
             arch: arm64
+          # built on Ubuntu 24.04, which Linux Mint 22 is based on; runs there and on newer releases
+          - label: Linux-x64
+            runner: ubuntu-24.04
+            arch: x64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -59,8 +64,30 @@ jobs:
           bash ./build_native.sh
           test -f remotevault/native/librvrdp.dylib || { echo "RDP tab helper wasn't built"; exit 1; }
 
+      - name: Build the RDP tab helper (FreeRDP, Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q freerdp3-dev
+          bash ./build_native.sh
+          test -f remotevault/native/librvrdp.so || { echo "RDP tab helper wasn't built"; exit 1; }
+
       - name: Build
         run: pyinstaller --noconfirm Nexus.spec
+
+      - name: Make the .deb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out
+          installer/build-deb.sh "${NEXUS_RELEASE#v}" "out/Nexus-$NEXUS_RELEASE-${{ matrix.label }}.deb"
+
+      - name: Keep the .deb (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: out/*.deb
+          if-no-files-found: error
 
       - name: Keep the exe for the installer (Windows)
         if: runner.os == 'Windows'
@@ -163,9 +190,26 @@ jobs:
         shell: pwsh
         run: ./installer/test-install.ps1 (Resolve-Path "out\*-Windows-ARM64-Setup.exe")
 
+  test-deb:
+    name: Test .deb on ${{ matrix.image }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [linuxmintd/mint22.3-amd64, linuxmintd/mint23-amd64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-Linux-x64
+          path: out
+      - name: Install, start and remove on a clean Linux Mint
+        run: docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }} bash installer/test-deb.sh out/Nexus-$NEXUS_RELEASE-Linux-x64.deb
+
   release:
     name: Publish release
-    needs: [build, windows-installers, test-arm64-installer]
+    needs: [build, windows-installers, test-arm64-installer, test-deb]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -190,10 +234,13 @@ jobs:
           | Windows PC (Intel / AMD) | \`Nexus-$TAG-Windows-x64-Setup.exe\` |
           | Windows on ARM (Surface with Snapdragon, etc.) | \`Nexus-$TAG-Windows-ARM64-Setup.exe\` |
           | Mac with Apple Silicon (M1 or newer) | \`Nexus-$TAG-macOS-AppleSilicon.dmg\` |
+          | Linux Mint 22 or newer, Ubuntu 24.04 or newer (64-bit Intel / AMD) | \`Nexus-$TAG-Linux-x64.deb\` |
 
           **Windows:** run the Setup file. It installs Nexus for your user (no admin needed), adds it to the Start Menu, and can be removed in **Settings > Apps**. Running a newer Setup updates it in place. The installer isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**.
 
           **Mac:** open the .dmg and drag **Nexus** onto **Applications**. It isn't signed by Apple, so the first time macOS refuses to open it: open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Nexus message. RDP tabs need macOS 15 (Sequoia) or newer; on older versions RDP opens in a separate window.
+
+          **Linux:** double-click the .deb to open it in the package installer and click **Install Package**, or run \`sudo apt install ./Nexus-$TAG-Linux-x64.deb\`. Nexus then appears in the app menu (and as the \`nexus\` command). Installing a newer .deb updates it in place. For serial consoles, add yourself to the dialout group once: \`sudo usermod -aG dialout \$USER\`, then log out and in.
 
           Your vault and settings are stored separately, so installing a newer version (or uninstalling) never touches your saved hosts. Nexus checks for new releases and tells you when one is out (Settings > Updates).
           NOTES

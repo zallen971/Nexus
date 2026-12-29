@@ -79,7 +79,8 @@ def release_install_hint() -> str:
     if IS_MAC:
         return ("Open the .dmg and drag Nexus onto Applications, replacing the old copy. "
                 "Your vault and settings aren't touched.")
-    return "Your vault and settings aren't touched."
+    return ("Get the .deb and open it (or run sudo apt install ./ followed by its file name); "
+            "it updates Nexus in place. Your vault and settings aren't touched.")
 
 
 def version_text() -> str:
