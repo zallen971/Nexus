@@ -5,8 +5,10 @@
 set -euo pipefail
 DEB="$(realpath "$1")"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq "$DEB" xvfb xauth >/dev/null   # also installs the package's dependencies
+# On failure, apt's last lines go into a GitHub annotation so they show on the check run
+fail() { echo "::error title=$1::$(grep -E 'E:|Depends|unmet|Err' /tmp/apt.log | tail -8 | tr '\n' '|')"; exit 1; }
+apt-get update -q >/tmp/apt.log 2>&1 || fail "apt-get update failed"
+apt-get install -y -q "$DEB" xvfb xauth >/tmp/apt.log 2>&1 || fail "installing the .deb failed"   # also installs its dependencies
 
 test -x /opt/Nexus/Nexus
 test "$(readlink /usr/bin/nexus)" = /opt/Nexus/Nexus
