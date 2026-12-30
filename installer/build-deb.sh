@@ -29,7 +29,8 @@ StartupWMClass=Nexus
 DESKTOP
 
 # Qt and FreeRDP come with the app; these are the desktop libraries Qt's X11 and Wayland
-# support load from the system (Linux Mint and Ubuntu desktops already have them).
+# support load from the system (Linux Mint and Ubuntu desktops already have them), and
+# secret-tool, which "Stay signed in" uses to keep the vault key in the desktop keyring.
 cat > "$ROOT/DEBIAN/control" <<CONTROL
 Package: nexus
 Version: $VERSION
@@ -37,7 +38,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: Nexus <noreply@github.com>
-Depends: libc6 (>= 2.39), libegl1, libgl1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libxcb-shape0, libdbus-1-3, libglib2.0-0t64 | libglib2.0-0
+Depends: libc6 (>= 2.39), libegl1, libgl1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libxcb-shape0, libdbus-1-3, libglib2.0-0t64 | libglib2.0-0, libsecret-tools
 Recommends: freerdp3-x11
 Installed-Size: $(du -sk "$ROOT" | cut -f1)
 Homepage: https://github.com/zallen971/Nexus

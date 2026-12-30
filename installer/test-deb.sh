@@ -14,6 +14,7 @@ test -x /opt/Nexus/Nexus
 test "$(readlink /usr/bin/nexus)" = /opt/Nexus/Nexus
 test -f /usr/share/applications/nexus.desktop
 test -f /usr/share/icons/hicolor/256x256/apps/nexus.png
+test -x /usr/bin/secret-tool   # "Stay signed in" needs it
 grep -q '"release"' /opt/Nexus/_internal/remotevault/build_info.json
 
 # The RDP tab helper and Qt's X11 plugin must find every library they need (some optional Qt
