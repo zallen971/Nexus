@@ -626,6 +626,7 @@ class NativeRDPTab(QWidget):
     """Same interface as rdp_tab.RDPTab, used by the main window on macOS and Linux."""
 
     protocol = "rdp"
+    view_class = RDPView  # vnc.VNCTab draws with its own view
 
     def __init__(self, main, host: dict, creds: dict):
         super().__init__()
@@ -686,7 +687,7 @@ class NativeRDPTab(QWidget):
         self.holder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.hl = QVBoxLayout(self.holder)
         self.hl.setContentsMargins(0, 0, 0, 0)
-        self.view = RDPView()
+        self.view = self.view_class()
         self.view.hide()
         self.hl.addWidget(self.view)
         self.message = QLabel()

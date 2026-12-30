@@ -23,6 +23,7 @@ from .local_shell import TERMINAL_TOOLTIP, LocalTab, available_shells
 from .platform_utils import (IS_MAC, IS_WINDOWS, foreground_input_idle_seconds, open_file, rdp_log_path,
                              serial_port_word, shortcut_label)
 from .rdp_native import NativeRDPTab
+from .vnc import VNCTab
 from .notes_panel import NotesPanel
 from .rdp_tab import RDPTab, ax_available
 from .secure_clipboard import clear_secret, copy_secret
@@ -239,7 +240,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.resize(1320, 820)
         self.setWindowIcon(app_icon())
-        self.icons = {p: protocol_icon(p) for p in ("ssh", "rdp", "serial", "local")}
+        self.icons = {p: protocol_icon(p) for p in ("ssh", "rdp", "vnc", "serial", "local")}
         self.icon_ssh, self.icon_rdp = self.icons["ssh"], self.icons["rdp"]
 
         # left: hosts
@@ -633,7 +634,7 @@ class MainWindow(QMainWindow):
             if h["protocol"] == "serial":
                 addr = f"{h['host']}  {serial_config(h)['baud']}"
             else:
-                default_port = 22 if h["protocol"] == "ssh" else 3389
+                default_port = {"ssh": 22, "rdp": 3389, "vnc": 5900}.get(h["protocol"])
                 addr = h["host"] + ("" if int(h["port"]) == default_port else f":{h['port']}")
             it = QTreeWidgetItem([h["name"], addr])
             it.setForeground(1, QColor(C["dim"]))
@@ -841,7 +842,7 @@ class MainWindow(QMainWindow):
             return None
         out["username"] = dlg.username.text().strip()
         out["password"] = dlg.password.text()
-        if not out["username"]:
+        if not out["username"] and h["protocol"] != "vnc":  # VNC servers other than Macs use only a password
             return None
         if dlg.save.isChecked():
             # a saved host is linked to the new credential; for Quick SSH (no saved host) the
@@ -868,7 +869,9 @@ class MainWindow(QMainWindow):
         creds = self._resolve_creds(h)
         if creds is None:
             return
-        if h["protocol"] == "rdp":
+        if h["protocol"] == "vnc":
+            self._open_rdp_tab(h, creds, VNCTab)
+        elif h["protocol"] == "rdp":
             in_tab = (h.get("rdp") or {}).get("open_in", "tab") == "tab"
             if in_tab and IS_WINDOWS and ax_available():
                 self._open_rdp_tab(h, creds)

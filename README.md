@@ -1,9 +1,10 @@
 # Nexus
 
-A personal SSH, RDP and serial-console connection manager for Windows, macOS and Linux, with local terminals and an encrypted credential vault.
+A personal SSH, RDP, VNC and serial-console connection manager for Windows, macOS and Linux, with local terminals and an encrypted credential vault.
 
 - **SSH** opens in tabs inside the app (xterm-256color terminal, scrollback, copy/paste, full-screen apps like vim/htop/less).
 - **RDP** also opens in tabs. On Windows it uses Windows' own Remote Desktop engine; on macOS and Linux it uses **FreeRDP** (see below). Each host can be set to open in a separate window instead.
+- **VNC** (Screen Sharing) opens in tabs too, on every OS: Mac desktops, and Linux or Windows machines running a VNC server. No extra software needed.
 - **Console** connections to switches, routers and firewalls over a COM port / USB console cable, in tabs.
 - **Local terminal** tabs: Command Prompt, Windows PowerShell or PowerShell 7 on Windows; zsh, bash, fish or PowerShell on macOS and Linux. Flip a tab between shells with its **Shell** picker.
 - **Vault**: all hosts, passwords, and SSH keys are stored in one encrypted file, unlocked with a master password. The same vault file works on every OS.
@@ -140,6 +141,18 @@ On Windows, tabs host Microsoft's own Remote Desktop control. On macOS and Linux
 - FreeRDP tabs: **Share clipboard** copies text both ways (not files or images). **Share local drives** shares your home folder as a drive named "Home". Printer sharing isn't available in FreeRDP tabs. The RDP log (Help menu) records connection events for troubleshooting; it never contains passwords.
 - If the embedded control can't load, Nexus opens a separate window automatically.
 
+## VNC tabs (Screen Sharing)
+
+For seeing another computer's screen when it doesn't run Remote Desktop, most often a Mac. The VNC client is built into Nexus (`remotevault/vnc.py`), so it works the same on Windows, macOS and Linux with nothing to install.
+
+- **On a Mac you want to reach**, turn on **System Settings > General > Sharing > Screen Sharing**. In Nexus, add a host with protocol **VNC**, port 5900, and a credential with your Mac account name and password.
+- **Other VNC servers** (TigerVNC, x11vnc, TightVNC, UltraVNC, RealVNC with VNC password sign-in): leave the username empty and use the VNC password.
+- The tab works like an RDP tab: **Full screen** (Ctrl+Shift+Enter, Cmd+Shift+Enter on a Mac), the collapsible sidebar, **Send keys**, Disconnect / Reconnect, and text copy and paste both ways. Characters outside Latin-1 (e.g. emoji) are pasted as `?`, a limit of the VNC clipboard.
+- VNC can't change the remote screen's resolution, so the screen is scaled to fit the tab.
+- On a Mac keyboard, Command is sent as Command, Option as Option. From Windows or Linux, the Windows key is sent as Command.
+- **Security:** VNC encrypts the sign-in (Apple's method uses Diffie-Hellman and AES; the classic VNC password uses DES), but not the screen or what you type. Use it on your own network, or through a VPN. The password stays in memory only, like RDP.
+- Apple's Screen Sharing sign-in is implemented from its documented behaviour but needs testing against your own Mac; the classic VNC parts are tested against TigerVNC and x11vnc.
+
 ## Developing on another OS
 
 The code is one package for all three platforms. Windows-only parts (ConPTY, the ActiveX control, Credential Manager) are guarded by platform checks, and their counterparts live in `pty_process.py`, `rdp_native.py` and the FreeRDP functions in `rdp.py`. `platform_utils.py` holds the small differences: data folder, default fonts, shortcut labels.
@@ -166,6 +179,7 @@ remotevault/serial_console.py  serial console tab and settings
 remotevault/rdp.py           separate-window RDP: mstsc + Credential Manager (Windows), FreeRDP client or Windows App (macOS, Linux)
 remotevault/rdp_tab.py       embedded RDP tab on Windows (Microsoft RDP ActiveX control)
 remotevault/rdp_native.py    embedded RDP tab on macOS / Linux (FreeRDP via remotevault/native/rvrdp.c)
+remotevault/vnc.py           VNC tab on all OSes (RFB client: Apple and VNC password sign-in, ZRLE)
 remotevault/dialogs.py       unlock, host editor, credentials, settings
 remotevault/notes_panel.py   notes sidebar
 remotevault/theme.py         shared dark theme and icons

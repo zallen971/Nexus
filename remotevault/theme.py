@@ -33,6 +33,7 @@ C = {
     "brand": "#7c5cff",
     "ssh": "#2fbf8f",
     "rdp": "#4f8cff",
+    "vnc": "#e0699f",
     "serial": "#f2994a",
     "local": "#a78bfa",
     "ok": "#3ccf7a",
@@ -385,7 +386,7 @@ def protocol_icon(protocol: str, state: str | None = None, size: int = 20) -> QI
     p.setBrush(tile)
     p.drawRoundedRect(QRectF(0.5, 0.5, size - 1, size - 1), size * .26, size * .26)
     inset = size * .2
-    glyph = {"ssh": "terminal", "rdp": "monitor", "serial": "plug", "local": "prompt"}.get(protocol, "terminal")
+    glyph = {"ssh": "terminal", "rdp": "monitor", "vnc": "monitor", "serial": "plug", "local": "prompt"}.get(protocol, "terminal")
     _draw_glyph(p, glyph,
                 QRectF(inset, inset, size - 2 * inset, size - 2 * inset), color, 1.4)
     if state:

@@ -539,6 +539,7 @@ class HostDialog(QDialog):
         self.protocol = QComboBox()
         self.protocol.addItem(protocol_icon("ssh"), "SSH", "ssh")
         self.protocol.addItem(protocol_icon("rdp"), "RDP (Remote Desktop)", "rdp")
+        self.protocol.addItem(protocol_icon("vnc"), "VNC (Screen Sharing, e.g. a Mac)", "vnc")
         self.protocol.addItem(protocol_icon("serial"), f"Console (serial / {serial_port_word()})", "serial")
         self.protocol.setCurrentIndex(max(0, self.protocol.findData(self.host.get("protocol", "ssh"))))
         self.address = QLineEdit(self.host.get("host", ""))
@@ -640,6 +641,18 @@ class HostDialog(QDialog):
         sf.addWidget(self.ssh_legacy)
         lay.addWidget(self.ssh_box)
 
+        # VNC notes (no options)
+        self.vnc_box = QGroupBox("VNC")
+        vl = QVBoxLayout(self.vnc_box)
+        vnc_note = QLabel("Mac: turn on System Settings > General > Sharing > Screen Sharing, and use "
+                          "your Mac account name and password. Other VNC servers: password only "
+                          "(leave the username empty).\nVNC encrypts the sign-in but not the screen "
+                          "or keystrokes, so use it on your own network.")
+        vnc_note.setObjectName("hint")
+        vnc_note.setWordWrap(True)
+        vl.addWidget(vnc_note)
+        lay.addWidget(self.vnc_box)
+
         # Console (serial) options
         self.serial_box = QGroupBox("Console options")
         sl = QVBoxLayout(self.serial_box)
@@ -701,13 +714,13 @@ class HostDialog(QDialog):
         proto = self.protocol.currentData()
         self.rdp_box.setVisible(proto == "rdp")
         self.ssh_box.setVisible(proto == "ssh")
+        self.vnc_box.setVisible(proto == "vnc")
         self.serial_box.setVisible(proto == "serial")
         self.form.setRowVisible(self.addr_row, proto != "serial")
         if not initial:
-            if proto == "rdp" and self.port.value() in (1, 22):
-                self.port.setValue(3389)
-            elif proto == "ssh" and self.port.value() in (1, 3389):
-                self.port.setValue(22)
+            defaults = {"ssh": 22, "rdp": 3389, "vnc": 5900}
+            if proto in defaults and self.port.value() in (1, *defaults.values()):
+                self.port.setValue(defaults[proto])
             if proto == "serial" and not self.group.currentText().strip():
                 self.group.setCurrentText("Console")
             if proto != "serial" and self.address.text().strip() == self.serial.port_name():
